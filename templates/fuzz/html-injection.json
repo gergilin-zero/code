@@ -1,0 +1,23 @@
+{
+  "id": "html-injection",
+  "type": "fuzz", "attack": "params", "vuln_type": "html-injection",
+  "info": {
+    "name": "HTML Injection (input refletido como HTML sem sanitizar)",
+    "severity": "medium", "type": "html-injection",
+    "description": "Tags HTML enviadas no parametro voltam cruas e sao renderizadas pelo navegador (links, formularios falsos, defacement, iframe). Em contexto executavel vira XSS.",
+    "reference": ["https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/11-Client-side_Testing/03-Testing_for_HTML_Injection"],
+    "tags": ["html-injection", "xss", "injection", "fuzz"]
+  },
+  "payloads": [
+    "geas<a href=\"https://geas.example\">ClickMe</a>geas",
+    "geas<h1>geas</h1>",
+    "geas<marquee>geas</marquee>",
+    "geas<style>body{background:url(//geas.example)}</style>geas",
+    "geas<iframe src=//geas.example></iframe>geas",
+    "geas<img src=//geas.example>geas"
+  ],
+  "matchers_condition": "or",
+  "matchers": [
+    {"type": "word", "part": "body", "words": ["{{payload}}"], "case_sensitive": true}
+  ]
+}

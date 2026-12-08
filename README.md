@@ -24,8 +24,8 @@ geas.py
 templates/        # ~35 templates, alimentáveis
   cve/            # Apache 2.4.49/2.4.50, Spring Actuator, PHPUnit eval-stdin (RCE), ...
   exposures/      # .git, .env, phpinfo, .DS_Store, .svn, GraphQL introspection, actuator heapdump, WP user enum
-  fuzz/           # xss (reflected + attribute breakout), sqli (erro/time/sqlite), lfi (unix/win/wrappers),
-                  #   ssti, cmd injection, ssrf, crlf, open redirect
+  fuzz/           # xss (reflected + attribute breakout), html-injection, sqli (erro/time/sqlite),
+                  #   lfi (unix/win/wrappers), ssti, cmd injection, ssrf, crlf, open redirect
   misconfig/      # dir listing, CORS (reflected/credentials), host header injection, métodos perigosos,
                   #   headers ausentes (HSTS/CSP/X-Content-Type-Options/X-Frame-Options), cookie sem HttpOnly
 wordlists/
