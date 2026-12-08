@@ -9,6 +9,7 @@ Em uma passada ele:
 - tem um **módulo de XSS dedicado e inteligente**: detecta o **contexto da reflexão** (HTML, atributo, `<script>`, comentário), vê **quais caracteres passam sem encode** e diz **o payload exato** que quebra o contexto;
 - faz **scan de DOM XSS / HTML injection client-side** (source → sink): casa fontes de input (`location.*`, `document.URL/cookie`, `window.name`, `prompt()`, `confirm()`…) com sinks (`innerHTML`, `document.write`, `eval`, `insertAdjacentHTML`…) nos scripts — pega até o clássico `prompt()` → `innerHTML` sem sanitizar; e **procura segredos/credenciais** (AWS, Google, Slack, Stripe, GitHub, JWT, chaves privadas) nos arquivos **JS** e inline;
 - aponta **candidatos a IDOR** (parâmetros que são referência direta a objeto) com o que testar;
+- com `--test`, faz um **passe ativo de confirmação/exploração** sobre tudo que achou — roda `id`/`uname`/`whoami` no RCE, lê `/etc/passwd` no LFI, diff booleano no SQLi, reconfirma SLEEP no time-based, troca o `id` por vizinhos no IDOR, reenvia o payload no XSS/HTML injection, lê o conteúdo dos arquivos expostos, etc. — e marca cada achado como **CONFIRMADO / PROVÁVEL / NÃO CONFIRMADO / MANUAL**;
 - faz **brute de diretórios/arquivos** com wordlist (embutida ou sua);
 - faz **fingerprint de tecnologia** e extrai **comentários HTML** (vazam dicas/flags em CTF);
 - exporta **relatório em JSON** e sugere os **próximos comandos** (sqlmap, ffuf, nuclei, nikto, git-dumper).
@@ -65,6 +66,11 @@ python3 geas.py https://alvo/ --insecure --cookie 'PHPSESSID=abc' -H 'Authorizat
 ```bash
 # só o módulo de XSS (contexto + chars que passam)
 python3 geas.py http://alvo/ --xss-only
+```
+
+```bash
+# acha E confirma/explora cada vuln (roda id no RCE, lê /etc/passwd no LFI, troca id no IDOR...)
+python3 geas.py http://alvo/ --test
 ```
 
 ```bash
@@ -173,6 +179,7 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `-T, --templates` | pasta extra de templates (repetível) |
 | `--tags` | só templates com estas tags (csv) |
 | `--severity` | só estas severidades (csv) |
+| `--test` | passe ativo que confirma/explora cada achado (CONFIRMADO/PROVÁVEL/NÃO CONFIRMADO/MANUAL) |
 | `--xss-only` | só spider + módulo XSS |
 | `--list-templates` | lista os templates e sai |
 | `--no-dirs` / `--no-xss` / `--no-templates` / `--no-crawl` | desliga etapas |
