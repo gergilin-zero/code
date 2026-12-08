@@ -83,15 +83,31 @@ def sev(s):
     return SEV_COLOR.get(s, blue)(s.upper())
 
 
+BAR = "═"
+SUB = "─"
+
 def banner():
-    print(cyan(r"""
-   __ _  ___  __ _ ___
-  / _` |/ _ \/ _` / __|    geas v%s
- | (_| |  __/ (_| \__ \    scanner web por templates - CTF / pentest autorizado
-  \__, |\___|\__,_|___/
-   |___/
-""" % VERSION))
-    print(dim("  Use apenas em alvos autorizados (CTF, laboratorios, pentest com escopo).\n"))
+    art = [
+        r"   _____ ______    _____ ",
+        r"  / ____|  ____|  / ____|",
+        r" | |  __| |__    | (___   ",
+        r" | | |_ |  __|    \___ \  ",
+        r" | |__| | |____   ____) | ",
+        r"  \_____|______| |_____/  ",
+    ]
+    print()
+    for i, line in enumerate(art):
+        # A e o pico do meio
+        if i < 2:
+            print(cyan(bold(line)))
+        elif i < 4:
+            print(blue(bold(line)))
+        else:
+            print(mag(bold(line)))
+    tag = "  g e a s  v%s  " % VERSION
+    print(bold(cyan(tag)) + dim("· scanner web por templates · CTF / pentest autorizado"))
+    print(dim("  use apenas em alvos autorizados (CTF, laboratorios, pentest com escopo)"))
+    print()
 
 
 # ----------------------------------------------------------------------------
@@ -1196,54 +1212,93 @@ class Scanner:
         return "%s://%s/" % (p.scheme, p.netloc)
 
     # ---- relatorio final ----
+    def _section(self, title):
+        W = 72
+        left = mag(BAR * 3)
+        mid = " " + bold(title) + " "
+        pad = max(0, W - 3 - _vislen(mid))
+        print("\n" + left + mid + mag(BAR * pad))
+
     def report(self, json_path=None):
-        print()
-        print(bold(mag("=" * 72)))
-        print(bold(mag("  RELATORIO geas - %s" % self.target)))
-        print(bold(mag("=" * 72)))
-
-        if self.tech:
-            print(bold("\n[ Tecnologias ]"))
-            for t in sorted(self.tech):
-                print("  - " + t)
-
-        if self.comments:
-            print(bold("\n[ Comentarios HTML (podem vazar dicas/flags) ]"))
-            for url, cm in self.comments[:12]:
-                print("  " + dim(url) + " -> " + yellow(_short(cm, 110)))
-
-        # agrupa findings por severidade
+        W = 72
         order = ["critical", "high", "medium", "low", "info"]
         byev = defaultdict(list)
         for f in self.findings:
             byev[f["severity"]].append(f)
         total = len(self.findings)
-        print(bold("\n[ Vulnerabilidades / achados: %d ]" % total))
-        if not total:
-            print(dim("  nada casou com os templates. Tente --full, mais templates, ou -w com wordlist maior."))
-        for s in order:
-            for f in sorted(byev.get(s, []), key=lambda x: x["type"]):
-                label = f.get("cve") or f["type"]
-                vtag = ""
-                if f.get("verification"):
-                    st = f["verification"]["status"]
-                    vc = {"CONFIRMADO": green, "PROVAVEL": yellow}.get(st, dim)
-                    vtag = "  " + vc("[" + st + "]")
-                print("\n  [%s] %s%s" % (sev(s), bold(f["name"]), vtag))
-                print("     tipo: %s%s" % (f["type"], ("  | " + f["cve"]) if f.get("cve") else ""))
-                if f.get("verification") and f["verification"].get("detail"):
-                    print("     teste: " + _short(f["verification"]["detail"].replace("\n", " "), 150))
-                print("     onde: " + f["matched_at"])
-                if f.get("param"):
-                    print("     param: %s (%s)" % (f["param"], f.get("method", "GET")))
-                if f.get("payload"):
-                    print("     payload: " + _short(str(f["payload"]), 100))
-                if f.get("evidence"):
-                    print("     evidencia: " + _short(str(f["evidence"]), 140))
-                for ref in (f.get("reference") or [])[:2]:
-                    print("     ref: " + ref)
+        confirmed = sum(1 for f in self.findings
+                        if (f.get("verification") or {}).get("status") == "CONFIRMADO")
 
-        self._next_steps()
+        # cabecalho
+        print()
+        print(mag(bold(BAR * W)))
+        print("  " + bold(cyan("g e a s")) + dim("  //  relatorio  ·  ") + bold(self.target))
+        print(mag(bold(BAR * W)))
+
+        # resumo por severidade (chips coloridos)
+        abbr = {"critical": "CRIT", "high": "HIGH", "medium": "MED",
+                "low": "LOW", "info": "INFO"}
+        chips = []
+        for s in order:
+            n = len(byev.get(s, []))
+            if n:
+                chips.append(SEV_COLOR[s](" %s %d " % (abbr[s], n)))
+        line = "  achados: " + bold(str(total))
+        if chips:
+            line += "   " + " ".join(chips)
+        print(line)
+        if any((f.get("verification")) for f in self.findings):
+            print("  confirmados: " + green(bold(str(confirmed))) +
+                  dim("   (verificados ativamente com --test)"))
+
+        if self.tech:
+            self._section("tecnologias")
+            for t in sorted(self.tech):
+                print("  " + dim("•") + " " + t)
+
+        if self.comments:
+            self._section("comentarios HTML (podem vazar dicas/flags)")
+            for url, cm in self.comments[:12]:
+                print("  " + dim(url) + " " + dim("»") + " " + yellow(_short(cm, 100)))
+
+        if not total:
+            self._section("achados")
+            print(dim("  nada casou. Tente --full, --test, mais templates (-T) ou -w com wordlist maior."))
+        else:
+            n = 0
+            for s in order:
+                group = sorted(byev.get(s, []), key=lambda x: (x["type"], x["matched_at"]))
+                if not group:
+                    continue
+                self._section("%s  (%d)" % (s.upper(), len(group)))
+                for f in group:
+                    n += 1
+                    vtag = ""
+                    if f.get("verification"):
+                        st = f["verification"]["status"]
+                        vc = {"CONFIRMADO": green, "PROVAVEL": yellow,
+                              "MANUAL": cyan, "INFO": blue}.get(st, dim)
+                        vtag = "  " + vc(bold("[" + st + "]"))
+                    head = f.get("cve") or f["type"]
+                    print("\n  %s %s  %s%s" % (dim("%02d" % n), SEV_COLOR[s]("●"),
+                                               bold(f["name"]), vtag))
+                    meta = "     " + dim("tipo ") + head
+                    if f.get("param"):
+                        meta += dim("   param ") + "%s (%s)" % (f["param"], f.get("method", "GET"))
+                    print(meta)
+                    print("     " + dim("url  ") + f["matched_at"])
+                    if f.get("payload"):
+                        print("     " + dim("pld  ") + _short(str(f["payload"]), 100))
+                    if f.get("evidence"):
+                        print("     " + dim("ev   ") + _short(str(f["evidence"]), 140))
+                    if f.get("verification") and f["verification"].get("detail"):
+                        for i, ln in enumerate(str(f["verification"]["detail"]).splitlines()[:6]):
+                            lead = dim("test ") if i == 0 else "     "
+                            print("     " + lead + ln.strip())
+                    for ref in (f.get("reference") or [])[:2]:
+                        print("     " + dim("ref  ") + ref)
+
+        self._footer(byev, order)
 
         if json_path:
             data = {"target": self.target, "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1256,19 +1311,34 @@ class Scanner:
                 json.dump(data, fh, indent=2, ensure_ascii=False)
             print(green("\n[+] JSON salvo em: %s" % json_path))
 
-    def _next_steps(self):
-        t = self.target
-        print(bold(blue("\n[ Proximos passos (ferramentas externas) ]")))
-        steps = ["nuclei -u %s -severity low,medium,high,critical" % t,
-                 "ffuf -u %sFUZZ -w /usr/share/seclists/Discovery/Web-Content/raft-medium-files.txt -fc 404" % t,
-                 "nikto -h %s" % t]
-        sqli = next((f for f in self.findings if f["type"] == "sqli" and f.get("param")), None)
-        if sqli:
-            steps.insert(0, "sqlmap -u '%s' --batch --level=5 --risk=3 --dbs" % sqli["matched_at"])
-        if any(".git" in f["matched_at"] for f in self.findings):
-            steps.insert(0, "git-dumper %s.git/ ./dump   # .git exposto!" % t)
-        for s in steps:
-            print("  $ " + s)
+    def _footer(self, byev, order):
+        W = 72
+        print("\n" + mag(bold(BAR * W)))
+        # prioridades: criticos/altos confirmados primeiro
+        prio = [f for s in ("critical", "high") for f in byev.get(s, [])
+                if (f.get("verification") or {}).get("status") in ("CONFIRMADO", None)]
+        if prio:
+            print("  " + bold("prioridade:"))
+            for f in prio[:4]:
+                conf = green("✓") if (f.get("verification") or {}).get("status") == "CONFIRMADO" else dim("·")
+                print("   %s %s %s" % (conf, bold(f.get("cve") or f["type"]),
+                                       dim(_short(f["matched_at"], 60))))
+        tips = []
+        if not any(f.get("verification") for f in self.findings) and self.findings:
+            tips.append("rode com " + bold("--test") + " p/ confirmar e explorar cada achado")
+        tips.append("filtre com " + bold("--tags") + "/" + bold("--severity") +
+                    ", exporte com " + bold("-o out.json"))
+        tips.append("alimente checagens novas em " + bold("templates/") + " ou com " + bold("-T <pasta>"))
+        for t in tips:
+            print("  " + mag("›") + " " + t)
+        print("  " + dim("g e a s v%s · use somente em alvos autorizados" % VERSION))
+        print(mag(bold(BAR * W)))
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+def _vislen(s):
+    return len(_ANSI_RE.sub("", s))
 
 
 def _short(s, n):
