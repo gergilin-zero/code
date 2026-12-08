@@ -520,6 +520,21 @@ SECRET_PATTERNS = [
     ("Generic api_key", re.compile(r"(?i)(?:api[_-]?key|apikey|secret|passwd|password|token)['\"]?\s*[:=]\s*['\"][0-9A-Za-z\-_]{12,}['\"]")),
 ]
 
+# nomes comuns de parametro GET p/ descoberta (param mining, estilo Arjun)
+PARAM_WORDLIST = [
+    "id", "page", "p", "file", "path", "dir", "folder", "doc", "document", "item",
+    "user", "username", "uid", "user_id", "userid", "name", "q", "query", "search",
+    "s", "keyword", "cat", "category", "cid", "pid", "num", "no", "key", "token",
+    "action", "act", "do", "op", "cmd", "exec", "func", "call", "view", "show",
+    "url", "uri", "link", "redirect", "redir", "next", "return", "dest", "goto",
+    "lang", "language", "locale", "type", "mode", "sort", "order", "filter", "field",
+    "data", "json", "xml", "format", "callback", "jsonp", "debug", "test", "dev",
+    "year", "month", "day", "date", "start", "end", "offset", "limit", "count",
+    "email", "mail", "to", "from", "msg", "message", "text", "title", "content",
+    "template", "tpl", "include", "inc", "module", "load", "read", "download", "img",
+    "image", "src", "ref", "report", "report_id", "invoice", "order_id", "account",
+]
+
 # nomes de parametro que cheiram a referencia direta de objeto (IDOR)
 IDOR_NAMES = {"id", "uid", "userid", "user_id", "user", "account", "acct", "profile",
               "doc", "document", "docid", "invoice", "order", "orderid", "order_id",
@@ -552,7 +567,8 @@ def scan_text_for_dom_and_secrets(where, text):
 class Scanner:
     def __init__(self, target, http, templates, max_depth=2, max_pages=150,
                  threads=20, wordlist=None, do_dirs=True, do_xss=True,
-                 do_templates=True, sev_filter=None, tag_filter=None, verbose=False):
+                 do_templates=True, sev_filter=None, tag_filter=None, verbose=False,
+                 do_params=True):
         self.target = target.rstrip("/") + "/" if not target.endswith("/") else target
         self.http = http
         self.templates = templates
@@ -562,6 +578,7 @@ class Scanner:
         self.wordlist = wordlist
         self.do_dirs = do_dirs
         self.do_xss = do_xss
+        self.do_params = do_params
         self.do_templates = do_templates
         self.sev_filter = sev_filter
         self.tag_filter = tag_filter
@@ -913,6 +930,70 @@ class Scanner:
             for f in new:
                 self._print_hit(f)
 
+    # ---- descoberta de parametros escondidos (param mining, estilo Arjun) ----
+    def run_param_mining(self):
+        if not self.do_params:
+            return
+        # endpoints candidatos: alvo + arquivos de entrada comuns + .php visitados
+        endpoints = []
+        seen = set()
+        def add_ep(u):
+            u = u.split("#")[0]
+            if u not in seen:
+                seen.add(u); endpoints.append(u)
+        add_ep(self.target.split("?")[0])
+        for entry in ("index.php", "index.html", "home.php", "main.php", "search.php", "login.php"):
+            add_ep(self.origin + "/" + entry)
+        for u in list(self.visited):
+            if u.split("?")[0].endswith((".php", ".asp", ".aspx", ".jsp", "/")):
+                add_ep(u.split("?")[0])
+        endpoints = endpoints[:8]
+
+        print(bold(blue("[*] Minerando parametros escondidos em %d endpoint(s) (%d nomes)"
+                        % (len(endpoints), len(PARAM_WORDLIST)))))
+        marker = "geasP%dz" % (int(time.time()) % 100000)
+        total_found = 0
+        for ep in endpoints:
+            base = self.http.request(ep)
+            if base is None or base.error or base.status in (404, None):
+                continue
+            blen, bstat = base.length, base.status
+
+            def probe(name):
+                for val, is_can in ((marker, True), ("1", False), ("0", False)):
+                    sep = "&" if "?" in ep else "?"
+                    r = self.http.request(ep + sep + urllib.parse.urlencode({name: val}))
+                    if r is None or r.error:
+                        continue
+                    reflected = is_can and marker in r.text
+                    changed = (r.status != bstat) or (abs(r.length - blen) > 24)
+                    if reflected or changed:
+                        return (name, val, reflected, r.status, r.length)
+                return None
+
+            hits = []
+            with concurrent.futures.ThreadPoolExecutor(max_workers=self.threads) as ex:
+                for res in ex.map(probe, PARAM_WORDLIST):
+                    if res:
+                        hits.append(res)
+            for name, val, reflected, st, ln in hits:
+                sample = "1" if not reflected else "test"
+                self._add_inj(ep, "GET", name, {name: sample})
+                total_found += 1
+                why = ("refletido" if reflected else "mudou resposta") + " (HTTP %s, %dB vs %dB base)" % (st, ln, blen)
+                print("    " + green("+ param") + " %s=%s  %s  %s" % (
+                    cyan(name), val, dim(ep), dim(why)))
+                self.add_finding(template="param-mining", name="Parametro escondido descoberto",
+                                 severity="info", type="hidden-param", cve=None, reference=[],
+                                 matched_at=ep + ("&" if "?" in ep else "?") + name + "=" + val,
+                                 param=name, method="GET",
+                                 evidence=why + ("; teste SQLi/XSS/LFI neste parametro" if not reflected else "; refletido -> candidato a XSS"),
+                                 tags=["param-mining", "recon"])
+        if total_found:
+            print(green("[+] Param mining: %d parametro(s) descoberto(s) -> serao testados" % total_found))
+        else:
+            print(dim("[+] Param mining: nenhum parametro escondido encontrado"))
+
     # ---- dir brute ----
     def dirbrute(self):
         if not self.do_dirs or not self.wordlist:
@@ -920,14 +1001,19 @@ class Scanner:
         print(bold(blue("[*] Brute de diretorios/arquivos (%d entradas, %d threads)"
                         % (len(self.wordlist), self.threads))))
         baseline = self._baseline_404()
+        if baseline and baseline.get("catchall"):
+            print(yellow("    [!] catch-all detectado: QUALQUER caminho responde HTTP %s (~%dB)."
+                         % (baseline["status"], baseline["len"])))
+            print(yellow("        filtrando respostas identicas a essa; use --no-dirs se preferir."))
 
         def check(word):
             url = urllib.parse.urljoin(self.target, word)
             r = self.http.request(url)
             if r.error or r.status is None or r.status == 404:
                 return None
-            if baseline and r.status == 200 and baseline["len"] and \
-               abs(r.length - baseline["len"]) < 16 and baseline["status"] == 200:
+            # soft-404 / catch-all: mesma cara da pagina "nao existe" (qualquer status, inclui 0B)
+            if baseline and r.status == baseline["status"] and \
+               abs(r.length - baseline["len"]) <= 24:
                 return None
             if r.status in (200, 201, 204, 301, 302, 307, 308, 401, 403, 405, 500):
                 loc = r.headers.get("location", "")
@@ -955,9 +1041,20 @@ class Scanner:
         print(green("[+] Brute: %d caminhos respondendo" % len(self.dirs)))
 
     def _baseline_404(self):
-        rnd = "geas_nao_existe_%d" % (int(time.time()) % 99999)
-        r = self.http.request(urllib.parse.urljoin(self.target, rnd))
-        return None if r.status is None else {"status": r.status, "len": r.length}
+        # duas sondas aleatorias p/ caracterizar a pagina "nao existe" e detectar catch-all
+        samples = []
+        for i in range(2):
+            rnd = "geas_nao_existe_%d%dz" % (int(time.time()) % 99999, i)
+            r = self.http.request(urllib.parse.urljoin(self.target, rnd))
+            if r.status is not None:
+                samples.append((r.status, r.length))
+        if not samples:
+            return None
+        st = samples[0][0]
+        ln = sum(s[1] for s in samples) // len(samples)
+        # catch-all = caminho inexistente responde algo != 404
+        catchall = all(s[0] == st for s in samples) and st != 404
+        return {"status": st, "len": ln, "catchall": catchall}
 
     def _print_dir(self, res):
         s = res["status"]
@@ -1397,6 +1494,7 @@ def main():
     ap.add_argument("--full", action="store_true", help="spider mais fundo e mais paginas")
     ap.add_argument("--no-dirs", action="store_true")
     ap.add_argument("--no-xss", action="store_true")
+    ap.add_argument("--no-params", action="store_true", help="nao minera parametros escondidos")
     ap.add_argument("--no-templates", action="store_true")
     ap.add_argument("--no-crawl", action="store_true")
     ap.add_argument("--test", action="store_true",
@@ -1458,6 +1556,7 @@ def main():
                  do_dirs=not args.no_dirs and not args.xss_only,
                  do_xss=not args.no_xss,
                  do_templates=not args.no_templates and not args.xss_only,
+                 do_params=not args.no_params and not args.xss_only,
                  sev_filter=sev_filter, tag_filter=tag_filter, verbose=args.verbose)
 
     try:
@@ -1479,6 +1578,7 @@ def main():
         else:
             sc.crawl()
 
+        sc.run_param_mining()
         if sc.do_templates:
             sc.run_http_templates()
             sc.run_fuzz_templates()

@@ -5,6 +5,8 @@ Scanner web **por templates** para CTF e pentest autorizado — o melhor do **ni
 Em uma passada ele:
 
 - faz **spider** no alvo e acha URLs, parâmetros e formulários;
+- **minera parâmetros escondidos** (estilo Arjun): testa ~100 nomes comuns (`id`, `page`, `file`, `q`…) em cada endpoint e descobre parâmetros que não aparecem em link nenhum — ex: acha o `id` em `/index.php?id=` e já o manda pros testes de SQLi/XSS/LFI;
+- detecta **catch-all / soft-404** (alvo que responde 200 pra qualquer caminho) e filtra o ruído em vez de despejar centenas de falsos positivos;
 - roda uma **engine de templates JSON** (igual nuclei) que mostra **a parte vulnerável e sobre o quê** — XSS, SQLi (MySQL/Postgres/MSSQL/Oracle/SQLite), LFI, RCE, SSTI, SSRF, CRLF, open redirect, CORS, host header injection, CVEs, arquivos expostos, misconfig de headers/cookies/métodos — com severidade, tipo, CVE e referência;
 - tem um **módulo de XSS dedicado e inteligente**: detecta o **contexto da reflexão** (HTML, atributo, `<script>`, comentário), vê **quais caracteres passam sem encode** e diz **o payload exato** que quebra o contexto;
 - faz **scan de DOM XSS / HTML injection client-side** (source → sink): casa fontes de input (`location.*`, `document.URL/cookie`, `window.name`, `prompt()`, `confirm()`…) com sinks (`innerHTML`, `document.write`, `eval`, `insertAdjacentHTML`…) nos scripts — pega até o clássico `prompt()` → `innerHTML` sem sanitizar; e **procura segredos/credenciais** (AWS, Google, Slack, Stripe, GitHub, JWT, chaves privadas) nos arquivos **JS** e inline;
@@ -182,7 +184,7 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `--test` | passe ativo que confirma/explora cada achado (CONFIRMADO/PROVÁVEL/NÃO CONFIRMADO/MANUAL) |
 | `--xss-only` | só spider + módulo XSS |
 | `--list-templates` | lista os templates e sai |
-| `--no-dirs` / `--no-xss` / `--no-templates` / `--no-crawl` | desliga etapas |
+| `--no-dirs` / `--no-xss` / `--no-templates` / `--no-params` / `--no-crawl` | desliga etapas |
 | `--full` | spider mais fundo e mais páginas |
 | `--insecure, -k` | ignora erro de certificado TLS |
 | `-H, --header` / `--cookie` / `-A` | headers / cookie / User-Agent |
