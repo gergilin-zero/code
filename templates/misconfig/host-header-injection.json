@@ -1,0 +1,15 @@
+{
+  "id": "host-header-injection",
+  "type": "http",
+  "info": {"name": "Host Header Injection (reflexao do Host)", "severity": "medium", "type": "misconfig",
+           "description": "Host controlado pelo atacante e refletido -> cache poisoning / reset de senha envenenado.",
+           "reference": ["https://portswigger.net/web-security/host-header"],
+           "tags": ["host-header", "misconfig"]},
+  "requests": [
+    {"method": "GET", "path": "/", "headers": {"Host": "geas-evil.example"},
+     "matchers_condition": "or",
+     "matchers": [
+       {"type": "word", "part": "body", "words": ["geas-evil.example"]},
+       {"type": "regex", "part": "header", "regex": ["location:\\s*https?://geas-evil.example"]}]}
+  ]
+}

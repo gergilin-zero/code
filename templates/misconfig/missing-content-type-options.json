@@ -1,0 +1,11 @@
+{
+  "id": "missing-x-content-type-options",
+  "type": "http",
+  "info": {"name": "X-Content-Type-Options ausente (MIME sniffing)", "severity": "info", "type": "misconfig",
+           "tags": ["headers", "misconfig"]},
+  "requests": [
+    {"method": "GET", "path": "/", "matchers_condition": "and",
+     "matchers": [{"type": "status", "status": [200]},
+                  {"type": "word", "part": "header", "words": ["x-content-type-options"], "negative": true}]}
+  ]
+}

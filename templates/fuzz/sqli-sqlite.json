@@ -1,0 +1,13 @@
+{
+  "id": "sqli-sqlite-error",
+  "type": "fuzz", "attack": "params", "vuln_type": "sqli",
+  "info": {"name": "SQL Injection - SQLite (error-based)", "severity": "high", "type": "sqli",
+           "description": "Erro do SQLite na resposta indica ponto de injecao.",
+           "tags": ["sqli", "sqlite", "injection", "fuzz"]},
+  "payloads": ["'", "\"", "')", "' AND 1=randomblob(1)-- -", "1' AND sqlite_version()>'0"],
+  "matchers_condition": "or",
+  "matchers": [{"type": "regex", "part": "body", "regex": [
+    "SQLite3?::", "SQLiteException", "sqlite3\\.OperationalError",
+    "unrecognized token:", "near \\\"[^\\\"]*\\\": syntax error",
+    "SQLITE_ERROR", "no such column", "org\\.sqlite\\.JDBC"]}]
+}

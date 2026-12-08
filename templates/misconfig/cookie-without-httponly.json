@@ -1,0 +1,13 @@
+{
+  "id": "cookie-without-httponly",
+  "type": "http",
+  "info": {"name": "Cookie de sessao sem HttpOnly", "severity": "low", "type": "misconfig",
+           "description": "Cookie sem HttpOnly pode ser lido via XSS (document.cookie).",
+           "tags": ["cookie", "headers", "misconfig"]},
+  "requests": [
+    {"method": "GET", "path": "/",
+     "matchers": [{"type": "regex", "part": "header", "regex": ["(?im)^set-cookie:\\s*(?:php|jsession|asp\\.net_session|laravel_session|session|sid)[^\\n]*$"]},
+                  {"type": "regex", "part": "header", "regex": ["(?im)^set-cookie:(?!(?:[^\\n]*httponly))[^\\n]*$"]}],
+     "matchers_condition": "and"}
+  ]
+}

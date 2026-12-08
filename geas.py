@@ -190,15 +190,26 @@ class PageParser(html.parser.HTMLParser):
         self.links = set()
         self.forms = []
         self.comments = []
+        self.scripts = []          # conteudo de <script> inline
+        self.js_src = set()        # src de <script>/<link>.js externos
         self._cur = None
+        self._in_script = False
+        self._script_buf = []
         self.generator = None
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
         if tag in ("a", "link") and a.get("href"):
             self.links.add(a["href"])
+            if a.get("href", "").split("?")[0].endswith(".js"):
+                self.js_src.add(a["href"])
         if tag in ("script", "img", "iframe", "source", "form") and a.get("src"):
             self.links.add(a["src"])
+            if tag == "script":
+                self.js_src.add(a["src"])
+        if tag == "script" and not a.get("src"):
+            self._in_script = True
+            self._script_buf = []
         if tag == "form":
             self._cur = {"action": a.get("action", ""),
                          "method": (a.get("method") or "GET").upper(), "inputs": []}
@@ -213,6 +224,15 @@ class PageParser(html.parser.HTMLParser):
         if tag == "form" and self._cur is not None:
             self.forms.append(self._cur)
             self._cur = None
+        if tag == "script" and self._in_script:
+            self._in_script = False
+            txt = "".join(self._script_buf).strip()
+            if txt:
+                self.scripts.append(txt)
+
+    def handle_data(self, data):
+        if self._in_script:
+            self._script_buf.append(data)
 
     def handle_comment(self, data):
         d = data.strip()
@@ -453,6 +473,61 @@ def _xss_context(before, after, survived):
 
 
 # ----------------------------------------------------------------------------
+# DOM XSS (source -> sink) e segredos em JS
+# ----------------------------------------------------------------------------
+DOM_SOURCES = re.compile(
+    r"location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer|baseURI|cookie)"
+    r"|window\.name|history\.(?:pushState|replaceState)|localStorage|sessionStorage", re.I)
+DOM_SINKS = [
+    ("document.write", re.compile(r"document\.write(?:ln)?\s*\(")),
+    ("innerHTML", re.compile(r"\.innerHTML\s*=")),
+    ("outerHTML", re.compile(r"\.outerHTML\s*=")),
+    ("insertAdjacentHTML", re.compile(r"\.insertAdjacentHTML\s*\(")),
+    ("eval", re.compile(r"\beval\s*\(")),
+    ("Function", re.compile(r"\bnew\s+Function\s*\(|\bFunction\s*\(")),
+    ("setTimeout/str", re.compile(r"set(?:Timeout|Interval)\s*\(\s*['\"]")),
+    ("jQuery .html()", re.compile(r"\.html\s*\(")),
+    ("jQuery sink $()", re.compile(r"\$\(\s*(?:location|document\.URL|window\.name)")),
+    ("add/removeChild+parseHTML", re.compile(r"\$\.parseHTML\s*\(")),
+]
+SECRET_PATTERNS = [
+    ("AWS Access Key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Google API Key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
+    ("Slack Token", re.compile(r"\bxox[baprs]-[0-9A-Za-z\-]{10,}")),
+    ("Stripe Key", re.compile(r"\b[sr]k_(?:live|test)_[0-9A-Za-z]{10,}")),
+    ("GitHub Token", re.compile(r"\bgh[pousr]_[0-9A-Za-z]{30,}")),
+    ("Private Key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----")),
+    ("JWT", re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")),
+    ("Generic api_key", re.compile(r"(?i)(?:api[_-]?key|apikey|secret|passwd|password|token)['\"]?\s*[:=]\s*['\"][0-9A-Za-z\-_]{12,}['\"]")),
+]
+
+# nomes de parametro que cheiram a referencia direta de objeto (IDOR)
+IDOR_NAMES = {"id", "uid", "userid", "user_id", "user", "account", "acct", "profile",
+              "doc", "document", "docid", "invoice", "order", "orderid", "order_id",
+              "file", "fileid", "file_id", "number", "no", "ref", "record", "key",
+              "object", "gid", "pid", "cid", "item", "itemid", "msgid", "message_id",
+              "ticket", "report", "report_id", "customer", "cart"}
+
+
+def scan_text_for_dom_and_secrets(where, text):
+    """Retorna (dom_findings, secret_findings) para um trecho de codigo/HTML."""
+    dom, secrets = [], []
+    has_source = DOM_SOURCES.search(text)
+    if has_source:
+        for name, rx in DOM_SINKS:
+            m = rx.search(text)
+            if m:
+                i = m.start()
+                snippet = text[max(0, i - 20):i + 50].replace("\n", " ")
+                dom.append((name, has_source.group(0), snippet.strip()))
+    for name, rx in SECRET_PATTERNS:
+        m = rx.search(text)
+        if m:
+            secrets.append((name, m.group(0)[:40]))
+    return dom, secrets
+
+
+# ----------------------------------------------------------------------------
 # Scanner
 # ----------------------------------------------------------------------------
 class Scanner:
@@ -486,6 +561,8 @@ class Scanner:
         self.tech = set()
         self.findings = []       # unificado (templates + xss + dirs criticos)
         self.dirs = []
+        self.js_urls = set()     # arquivos .js externos p/ analise DOM/segredos
+        self._dom_seen = set()
 
     def vlog(self, *a):
         if self.verbose:
@@ -529,6 +606,13 @@ class Scanner:
                 continue
             for cm in parser.comments:
                 self.comments.append((url, cm))
+            # DOM/segredos em scripts inline + coleta de .js externos
+            for sctext in parser.scripts:
+                self._dom_secret_record("inline:" + url, sctext)
+            for js in parser.js_src:
+                nu = self.norm(js, url)
+                if nu.startswith("http") and self.same_host(nu):
+                    self.js_urls.add(nu)
             for f in parser.forms:
                 action = self.norm(f["action"] or url, url)
                 self.forms.append({"url": url, "action": action,
@@ -732,6 +816,77 @@ class Scanner:
                     }
                     self.add_finding(**f)
                     self._print_hit(f)
+
+    # ---- DOM XSS + segredos em JS ----
+    def _dom_secret_record(self, where, text):
+        dom, secrets = scan_text_for_dom_and_secrets(where, text)
+        for name, source, snippet in dom:
+            k = ("dom", where, name)
+            if k in self._dom_seen:
+                continue
+            self._dom_seen.add(k)
+            self.add_finding(template="dom-xss-sink", name="Possivel DOM XSS (source -> sink)",
+                             severity="medium", type="xss-dom", cve=None, reference=[],
+                             matched_at=where.replace("inline:", ""),
+                             evidence="sink %s + source %s  |  %s" % (name, source, _short(snippet, 80)),
+                             tags=["xss", "dom"])
+        for name, val in secrets:
+            k = ("secret", name, val)
+            if k in self._dom_seen:
+                continue
+            self._dom_seen.add(k)
+            self.add_finding(template="secret-in-js", name="Segredo/credencial exposto em JS",
+                             severity="high", type="secret-leak", cve=None, reference=[],
+                             matched_at=where.replace("inline:", ""),
+                             evidence="%s: %s" % (name, val), tags=["secret", "info-leak"])
+
+    def run_js_dom_scan(self):
+        if not self.js_urls:
+            return
+        urls = list(self.js_urls)[:60]
+        print(bold(blue("[*] Analisando %d arquivos JS (DOM XSS + segredos)" % len(urls))))
+
+        def fetch(u):
+            r = self.http.request(u)
+            return (u, r.text) if (not r.error and r.body) else (u, None)
+
+        before = len(self.findings)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.threads) as ex:
+            for u, txt in ex.map(fetch, urls):
+                if txt:
+                    self._dom_secret_record(u, txt)
+        for f in self.findings[before:]:
+            self._print_hit(f)
+
+    # ---- IDOR (heuristico) ----
+    def run_idor_hints(self):
+        seen = set()
+        before = len(self.findings)
+        for ip in self.inj_points:
+            name = ip["param"].lower()
+            val = str(ip["params"].get(ip["param"], ""))
+            looks_id = bool(re.fullmatch(r"\d+", val)) or \
+                bool(re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", val)) or \
+                bool(re.fullmatch(r"[0-9a-fA-F]{24,32}", val))
+            if name in IDOR_NAMES and (looks_id or val == ""):
+                k = (ip["base"], name)
+                if k in seen:
+                    continue
+                seen.add(k)
+                at = ip["base"]
+                if ip["method"] == "GET":
+                    at = ip["base"] + ("&" if "?" in ip["base"] else "?") + ip["param"] + "=" + urllib.parse.quote(val or "1")
+                self.add_finding(
+                    template="idor-candidate", name="Possivel IDOR (referencia direta a objeto)",
+                    severity="info", type="idor", cve=None, reference=[],
+                    matched_at=at, param=ip["param"], method=ip["method"],
+                    evidence="valor '%s' parece um ID; troque por vizinhos / de outro usuario, remova a sessao, mude o metodo HTTP" % (val or "?"),
+                    tags=["idor", "access-control"])
+        new = self.findings[before:]
+        if new:
+            print(bold(blue("[*] Candidatos a IDOR (%d)" % len(new))))
+            for f in new:
+                self._print_hit(f)
 
     # ---- dir brute ----
     def dirbrute(self):
@@ -1010,6 +1165,9 @@ def main():
             sc.run_http_templates()
             sc.run_fuzz_templates()
         sc.run_xss()
+        sc.run_js_dom_scan()
+        if sc.do_templates:
+            sc.run_idor_hints()
         sc.dirbrute()
         sc.report(json_path=args.output)
     except KeyboardInterrupt:

@@ -1,0 +1,18 @@
+{
+  "id": "graphql-introspection",
+  "type": "http",
+  "info": {"name": "GraphQL introspection habilitado", "severity": "medium", "type": "misconfig",
+           "description": "Introspection expoe todo o schema da API.",
+           "tags": ["graphql", "api", "misconfig", "exposure"]},
+  "requests": [
+    {"method": "POST", "path": "/graphql",
+     "headers": {"Content-Type": "application/json"},
+     "body": "{\"query\":\"{__schema{queryType{name}}}\"}",
+     "matchers_condition": "or",
+     "matchers": [{"type": "word", "part": "body", "words": ["__schema", "queryType"], "condition": "or"}]},
+    {"method": "POST", "path": "/api/graphql",
+     "headers": {"Content-Type": "application/json"},
+     "body": "{\"query\":\"{__schema{queryType{name}}}\"}",
+     "matchers": [{"type": "word", "part": "body", "words": ["__schema", "queryType"], "condition": "or"}]}
+  ]
+}

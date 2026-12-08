@@ -1,0 +1,11 @@
+{
+  "id": "dangerous-http-methods",
+  "type": "http",
+  "info": {"name": "Metodos HTTP perigosos habilitados (PUT/DELETE/TRACE)", "severity": "medium", "type": "misconfig",
+           "tags": ["methods", "misconfig"]},
+  "requests": [
+    {"method": "OPTIONS", "path": "/", "matchers_condition": "and",
+     "matchers": [{"type": "regex", "part": "header", "regex": ["allow:.*(PUT|DELETE|TRACE|PATCH)"]}],
+     "extractors": [{"type": "regex", "part": "header", "regex": ["allow:\\s*(.*)"]}]}
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "id": "cors-arbitrary-origin-reflected",
+  "type": "http",
+  "info": {"name": "CORS reflete origin arbitrario", "severity": "medium", "type": "cors",
+           "tags": ["cors", "misconfig"]},
+  "requests": [
+    {"method": "GET", "path": "/", "headers": {"Origin": "https://geas-evil.example"},
+     "matchers": [{"type": "word", "part": "header", "words": ["access-control-allow-origin: https://geas-evil.example"]}]}
+  ]
+}

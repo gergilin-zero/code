@@ -5,8 +5,10 @@ Scanner web **por templates** para CTF e pentest autorizado — o melhor do **ni
 Em uma passada ele:
 
 - faz **spider** no alvo e acha URLs, parâmetros e formulários;
-- roda uma **engine de templates JSON** (igual nuclei) que mostra **a parte vulnerável e sobre o quê** — XSS, SQLi, LFI, RCE, SSTI, open redirect, CVEs, arquivos expostos, misconfig — com severidade, tipo, CVE e referência;
+- roda uma **engine de templates JSON** (igual nuclei) que mostra **a parte vulnerável e sobre o quê** — XSS, SQLi (MySQL/Postgres/MSSQL/Oracle/SQLite), LFI, RCE, SSTI, SSRF, CRLF, open redirect, CORS, host header injection, CVEs, arquivos expostos, misconfig de headers/cookies/métodos — com severidade, tipo, CVE e referência;
 - tem um **módulo de XSS dedicado e inteligente**: detecta o **contexto da reflexão** (HTML, atributo, `<script>`, comentário), vê **quais caracteres passam sem encode** e diz **o payload exato** que quebra o contexto;
+- faz **scan de DOM XSS** (source → sink) e **procura segredos/credenciais** (AWS, Google, Slack, Stripe, GitHub, JWT, chaves privadas) nos arquivos **JS** e scripts inline;
+- aponta **candidatos a IDOR** (parâmetros que são referência direta a objeto) com o que testar;
 - faz **brute de diretórios/arquivos** com wordlist (embutida ou sua);
 - faz **fingerprint de tecnologia** e extrai **comentários HTML** (vazam dicas/flags em CTF);
 - exporta **relatório em JSON** e sugere os **próximos comandos** (sqlmap, ffuf, nuclei, nikto, git-dumper).
@@ -19,14 +21,18 @@ A lógica das checagens mora em `templates/*.json`, **separada do código**. Voc
 
 ```
 geas.py
-templates/
-  cve/          # CVEs (Apache 2.4.49, Spring Actuator, ...)
-  exposures/    # .git, .env, phpinfo, .DS_Store, ...
-  fuzz/         # xss, sqli (erro e time-based), lfi, ssti, cmd injection, open redirect
-  misconfig/    # directory listing, headers ausentes, ...
+templates/        # ~35 templates, alimentáveis
+  cve/            # Apache 2.4.49/2.4.50, Spring Actuator, PHPUnit eval-stdin (RCE), ...
+  exposures/      # .git, .env, phpinfo, .DS_Store, .svn, GraphQL introspection, actuator heapdump, WP user enum
+  fuzz/           # xss (reflected + attribute breakout), sqli (erro/time/sqlite), lfi (unix/win/wrappers),
+                  #   ssti, cmd injection, ssrf, crlf, open redirect
+  misconfig/      # dir listing, CORS (reflected/credentials), host header injection, métodos perigosos,
+                  #   headers ausentes (HSTS/CSP/X-Content-Type-Options/X-Frame-Options), cookie sem HttpOnly
 wordlists/
-  common.txt    # wordlist de brute (foco CTF)
+  common.txt      # wordlist de brute (foco CTF)
 ```
+
+Além dos templates, o `geas` tem três módulos no código (não dá pra expressar só com matcher de resposta): **analisador de contexto de XSS**, **scan de DOM XSS + segredos em JS** e **detector de candidatos a IDOR**.
 
 ## Instalação
 
@@ -156,7 +162,7 @@ Dois tipos. **`http`** testa caminhos fixos (CVEs, arquivos expostos). **`fuzz`*
 | `negative` | `true` inverte o matcher (ex: header ausente) |
 | `matchers_condition` | `or` (padrão) / `and` entre os matchers |
 
-Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o próprio payload refletido (XSS). Coloque o arquivo em `templates/` (qualquer subpasta) ou passe uma pasta extra com `-T`.
+Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o próprio payload refletido (XSS). Em templates `http`, cada request aceita `headers` (ex: `{"Origin": "https://evil"}` pra testar CORS, ou `Host` pra host header injection) e `body` (ex: query GraphQL ou PHP do PHPUnit). Coloque o arquivo em `templates/` (qualquer subpasta) ou passe uma pasta extra com `-T`.
 
 ## Opções principais
 

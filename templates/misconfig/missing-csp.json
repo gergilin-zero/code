@@ -1,0 +1,11 @@
+{
+  "id": "missing-content-security-policy",
+  "type": "http",
+  "info": {"name": "Content-Security-Policy ausente", "severity": "info", "type": "misconfig",
+           "tags": ["headers", "misconfig", "xss"]},
+  "requests": [
+    {"method": "GET", "path": "/", "matchers_condition": "and",
+     "matchers": [{"type": "status", "status": [200]},
+                  {"type": "word", "part": "header", "words": ["content-security-policy"], "negative": true}]}
+  ]
+}

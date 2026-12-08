@@ -1,0 +1,11 @@
+{
+  "id": "svn-entries-exposed",
+  "type": "http",
+  "info": {"name": ".svn/entries exposto", "severity": "medium", "type": "exposure",
+           "tags": ["svn", "exposure", "source-leak"]},
+  "requests": [
+    {"method": "GET", "path": "/.svn/entries", "matchers_condition": "and",
+     "matchers": [{"type": "status", "status": [200]},
+                  {"type": "regex", "part": "body", "regex": ["^(12|10|8|dir)\\b", "svn://"]}]}
+  ]
+}

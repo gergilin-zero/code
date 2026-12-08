@@ -1,0 +1,12 @@
+{
+  "id": "spring-actuator-heapdump",
+  "type": "http",
+  "info": {"name": "Spring Actuator heapdump exposto", "severity": "high", "type": "exposure",
+           "description": "Heapdump pode conter sessoes, senhas e tokens em memoria.",
+           "tags": ["spring", "actuator", "exposure"]},
+  "requests": [
+    {"method": "GET", "path": "/actuator/heapdump", "matchers_condition": "and",
+     "matchers": [{"type": "status", "status": [200]},
+                  {"type": "word", "part": "header", "words": ["application/octet-stream", "hprof"], "condition": "or"}]}
+  ]
+}

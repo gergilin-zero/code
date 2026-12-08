@@ -1,0 +1,11 @@
+{
+  "id": "missing-hsts",
+  "type": "http",
+  "info": {"name": "Strict-Transport-Security ausente", "severity": "info", "type": "misconfig",
+           "tags": ["headers", "misconfig"]},
+  "requests": [
+    {"method": "GET", "path": "/", "matchers_condition": "and",
+     "matchers": [{"type": "status", "status": [200, 301, 302]},
+                  {"type": "word", "part": "header", "words": ["strict-transport-security"], "negative": true}]}
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "id": "wordpress-user-enumeration",
+  "type": "http",
+  "info": {"name": "WordPress user enumeration (?author=1)", "severity": "low", "type": "info-leak",
+           "tags": ["wordpress", "info-leak", "enum"]},
+  "requests": [
+    {"method": "GET", "path": "/?author=1", "matchers_condition": "and",
+     "matchers": [{"type": "status", "status": [301, 302]},
+                  {"type": "regex", "part": "header", "regex": ["location:.*/author/[a-z0-9_\\-]+"]}],
+     "extractors": [{"type": "regex", "part": "header", "regex": ["/author/([a-z0-9_\\-]+)"]}]}
+  ]
+}
