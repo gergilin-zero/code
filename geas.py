@@ -477,7 +477,10 @@ def _xss_context(before, after, survived):
 # ----------------------------------------------------------------------------
 DOM_SOURCES = re.compile(
     r"location\.(?:hash|search|href|pathname)|document\.(?:URL|documentURI|referrer|baseURI|cookie)"
-    r"|window\.name|history\.(?:pushState|replaceState)|localStorage|sessionStorage", re.I)
+    r"|window\.name|history\.(?:pushState|replaceState)|localStorage|sessionStorage"
+    r"|\bprompt\s*\(|\bconfirm\s*\(|\bwindow\.prompt", re.I)
+# sinks que renderizam HTML (HTML injection / DOM XSS) vs sinks que executam codigo
+HTML_SINKS = {"document.write", "innerHTML", "outerHTML", "insertAdjacentHTML", "jQuery .html()"}
 DOM_SINKS = [
     ("document.write", re.compile(r"document\.write(?:ln)?\s*\(")),
     ("innerHTML", re.compile(r"\.innerHTML\s*=")),
@@ -825,11 +828,17 @@ class Scanner:
             if k in self._dom_seen:
                 continue
             self._dom_seen.add(k)
-            self.add_finding(template="dom-xss-sink", name="Possivel DOM XSS (source -> sink)",
-                             severity="medium", type="xss-dom", cve=None, reference=[],
+            if name in HTML_SINKS:
+                fname = "HTML Injection / DOM XSS (input do usuario -> %s)" % name
+                ftype = "html-injection"
+            else:
+                fname = "DOM XSS (source -> sink de execucao)"
+                ftype = "xss-dom"
+            self.add_finding(template="dom-xss-sink", name=fname,
+                             severity="medium", type=ftype, cve=None, reference=[],
                              matched_at=where.replace("inline:", ""),
-                             evidence="sink %s + source %s  |  %s" % (name, source, _short(snippet, 80)),
-                             tags=["xss", "dom"])
+                             evidence="sink %s <- source %s  |  %s" % (name, source, _short(snippet, 90)),
+                             tags=["xss", "dom", "html-injection"])
         for name, val in secrets:
             k = ("secret", name, val)
             if k in self._dom_seen:

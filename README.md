@@ -7,7 +7,7 @@ Em uma passada ele:
 - faz **spider** no alvo e acha URLs, parâmetros e formulários;
 - roda uma **engine de templates JSON** (igual nuclei) que mostra **a parte vulnerável e sobre o quê** — XSS, SQLi (MySQL/Postgres/MSSQL/Oracle/SQLite), LFI, RCE, SSTI, SSRF, CRLF, open redirect, CORS, host header injection, CVEs, arquivos expostos, misconfig de headers/cookies/métodos — com severidade, tipo, CVE e referência;
 - tem um **módulo de XSS dedicado e inteligente**: detecta o **contexto da reflexão** (HTML, atributo, `<script>`, comentário), vê **quais caracteres passam sem encode** e diz **o payload exato** que quebra o contexto;
-- faz **scan de DOM XSS** (source → sink) e **procura segredos/credenciais** (AWS, Google, Slack, Stripe, GitHub, JWT, chaves privadas) nos arquivos **JS** e scripts inline;
+- faz **scan de DOM XSS / HTML injection client-side** (source → sink): casa fontes de input (`location.*`, `document.URL/cookie`, `window.name`, `prompt()`, `confirm()`…) com sinks (`innerHTML`, `document.write`, `eval`, `insertAdjacentHTML`…) nos scripts — pega até o clássico `prompt()` → `innerHTML` sem sanitizar; e **procura segredos/credenciais** (AWS, Google, Slack, Stripe, GitHub, JWT, chaves privadas) nos arquivos **JS** e inline;
 - aponta **candidatos a IDOR** (parâmetros que são referência direta a objeto) com o que testar;
 - faz **brute de diretórios/arquivos** com wordlist (embutida ou sua);
 - faz **fingerprint de tecnologia** e extrai **comentários HTML** (vazam dicas/flags em CTF);
