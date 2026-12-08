@@ -1,0 +1,24 @@
+{
+  "id": "sqli-error-based",
+  "type": "fuzz",
+  "attack": "params",
+  "vuln_type": "sqli",
+  "info": {
+    "name": "SQL Injection (error-based)",
+    "severity": "high",
+    "type": "sqli",
+    "description": "Caractere de quebra dispara erro SQL na resposta - ponto de injecao confirmado.",
+    "tags": ["sqli", "injection", "fuzz"]
+  },
+  "payloads": ["'", "\"", "')", "';", "`", "1'\"", "1 AND 1=CONVERT(int,@@version)"],
+  "matchers_condition": "or",
+  "matchers": [
+    {"type": "regex", "part": "body", "regex": [
+      "SQL syntax.*MySQL", "Warning.*mysqli?_", "valid MySQL result", "MySqlException",
+      "ORA-[0-9]{5}", "quoted string not properly terminated", "PostgreSQL.*ERROR",
+      "pg_query\\(\\)", "SQLite3?::", "SQLiteException", "Unclosed quotation mark after",
+      "Microsoft OLE DB Provider for", "System\\.Data\\.SqlClient\\.SqlException",
+      "supplied argument is not a valid (MySQL|PostgreSQL)", "Syntax error or access violation"
+    ]}
+  ]
+}

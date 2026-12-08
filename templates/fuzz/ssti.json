@@ -1,0 +1,20 @@
+{
+  "id": "ssti-basic",
+  "type": "fuzz",
+  "attack": "params",
+  "vuln_type": "ssti",
+  "info": {
+    "name": "Server-Side Template Injection",
+    "severity": "high",
+    "type": "ssti",
+    "description": "Expressao matematica avaliada pelo motor de template (7*863=6041).",
+    "reference": ["https://portswigger.net/research/server-side-template-injection"],
+    "tags": ["ssti", "injection", "rce", "fuzz"]
+  },
+  "payloads": [
+    "geas{{7*863}}geas", "geas${7*863}geas", "geas#{7*863}geas",
+    "geas{{7*'863'}}geas", "geas<%= 7*863 %>geas", "geas${{7*863}}geas"
+  ],
+  "matchers_condition": "and",
+  "matchers": [{"type": "word", "part": "body", "words": ["geas6041geas"]}]
+}

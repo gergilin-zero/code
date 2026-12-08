@@ -1,0 +1,11 @@
+{
+  "id": "ds-store-exposed",
+  "type": "http",
+  "info": {"name": ".DS_Store exposto (lista arquivos do diretorio)", "severity": "low",
+           "type": "exposure", "tags": ["exposure", "info-leak"]},
+  "requests": [
+    {"method": "GET", "path": "/.DS_Store", "matchers_condition": "and",
+     "matchers": [{"type": "status", "status": [200]},
+                  {"type": "word", "part": "body", "words": ["Bud1"]}]}
+  ]
+}

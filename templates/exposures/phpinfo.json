@@ -1,0 +1,17 @@
+{
+  "id": "phpinfo-exposed",
+  "type": "http",
+  "info": {
+    "name": "phpinfo() exposto",
+    "severity": "medium",
+    "type": "exposure",
+    "description": "phpinfo revela versao, modulos, paths e config do PHP - util p/ exploracao.",
+    "tags": ["exposure", "php", "info-leak"]
+  },
+  "requests": [
+    {"method": "GET", "path": "/phpinfo.php", "matchers": [
+       {"type": "word", "part": "body", "words": ["PHP Version", "phpinfo()"], "condition": "or"}]},
+    {"method": "GET", "path": "/info.php", "matchers": [
+       {"type": "word", "part": "body", "words": ["PHP Version", "phpinfo()"], "condition": "or"}]}
+  ]
+}

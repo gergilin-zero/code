@@ -1,0 +1,15 @@
+{
+  "id": "open-redirect",
+  "type": "fuzz",
+  "attack": "params",
+  "vuln_type": "redirect",
+  "info": {"name": "Open Redirect", "severity": "low", "type": "redirect",
+           "description": "Parametro controla destino de redirecionamento (3xx Location).",
+           "tags": ["redirect", "fuzz"]},
+  "payloads": ["https://geas-evil.example/", "//geas-evil.example/", "/\\geas-evil.example"],
+  "matchers_condition": "and",
+  "matchers": [
+    {"type": "status", "status": [301, 302, 303, 307, 308]},
+    {"type": "word", "part": "header", "words": ["geas-evil.example"]}
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "directory-listing",
+  "type": "http",
+  "info": {"name": "Directory listing habilitado", "severity": "low", "type": "misconfig",
+           "tags": ["misconfig", "exposure"]},
+  "requests": [
+    {"method": "GET", "path": "/", "matchers_condition": "and",
+     "matchers": [{"type": "status", "status": [200]},
+                  {"type": "word", "part": "body", "words": ["Index of /", "<title>Index of"], "condition": "or"}]}
+  ]
+}

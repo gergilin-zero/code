@@ -1,0 +1,1022 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+geas - recon web + scanner de vulnerabilidades baseado em templates, para CTF / pentest autorizado
+
+O melhor do nikto + nuclei num so lugar, pensado pra CTF:
+  - spider que acha URLs, parametros e formularios
+  - engine de TEMPLATES em JSON (igual nuclei): voce alimenta templates novos
+    sem mexer no codigo. Cada template diz o que testar, como casar a resposta,
+    a severidade, o tipo (xss/sqli/lfi/cve/exposure...) e o CVE/referencia.
+  - modulo de XSS dedicado e inteligente: detecta o CONTEXTO da reflexao
+    (HTML, atributo, script, comentario), ve quais caracteres passam sem encode
+    e diz exatamente o payload que quebra o contexto
+  - brute de diretorios/arquivos com wordlist (embutida ou sua)
+  - fingerprint de tecnologia + dicas de CVE
+  - saida estilo nuclei/nikto (mostra a PARTE vulneravel e SOBRE O QUE) + JSON
+
+Roda em Linux e Windows, Python 3.7+, sem dependencias externas (so stdlib).
+
+!! Use SOMENTE contra alvos que voce tem autorizacao para testar (CTF, labs). !!
+"""
+
+import argparse
+import concurrent.futures
+import glob
+import html.parser
+import json
+import os
+import re
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+
+VERSION = "2.0.0"
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+# ----------------------------------------------------------------------------
+# Cores
+# ----------------------------------------------------------------------------
+class C:
+    enabled = True
+
+    @classmethod
+    def setup(cls):
+        if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+            cls.enabled = False
+            return
+        if os.name == "nt":
+            try:
+                import ctypes
+                k = ctypes.windll.kernel32
+                k.SetConsoleMode(k.GetStdHandle(-11), 7)
+            except Exception:
+                cls.enabled = False
+
+    @classmethod
+    def c(cls, t, code):
+        return t if not cls.enabled else "\033[%sm%s\033[0m" % (code, t)
+
+
+def red(s):    return C.c(s, "91")
+def green(s):  return C.c(s, "92")
+def yellow(s): return C.c(s, "93")
+def blue(s):   return C.c(s, "94")
+def mag(s):    return C.c(s, "95")
+def cyan(s):   return C.c(s, "96")
+def bold(s):   return C.c(s, "1")
+def dim(s):    return C.c(s, "2")
+
+SEV_COLOR = {
+    "critical": lambda s: C.c(s, "97;41"),
+    "high":     red,
+    "medium":   yellow,
+    "low":      cyan,
+    "info":     blue,
+}
+
+def sev(s):
+    return SEV_COLOR.get(s, blue)(s.upper())
+
+
+def banner():
+    print(cyan(r"""
+   __ _  ___  __ _ ___
+  / _` |/ _ \/ _` / __|    geas v%s
+ | (_| |  __/ (_| \__ \    scanner web por templates - CTF / pentest autorizado
+  \__, |\___|\__,_|___/
+   |___/
+""" % VERSION))
+    print(dim("  Use apenas em alvos autorizados (CTF, laboratorios, pentest com escopo).\n"))
+
+
+# ----------------------------------------------------------------------------
+# Cliente HTTP (urllib puro; mede tempo p/ matchers time-based)
+# ----------------------------------------------------------------------------
+class HttpClient:
+    def __init__(self, timeout=10, insecure=False, headers=None, cookie=None,
+                 user_agent=None, proxy=None, delay=0.0):
+        self.timeout = timeout
+        self.delay = delay
+        self.extra_headers = dict(headers or {})
+        if cookie:
+            self.extra_headers["Cookie"] = cookie
+        self.ua = user_agent or ("Mozilla/5.0 (compatible; geas/%s)" % VERSION)
+        ctx = None
+        if insecure:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        handlers = []
+        if ctx:
+            handlers.append(urllib.request.HTTPSHandler(context=ctx))
+        if proxy:
+            handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        handlers.append(_NoRedirect())
+        self.opener = urllib.request.build_opener(*handlers)
+
+    def request(self, url, method="GET", data=None, raw_body=None, headers=None):
+        if self.delay:
+            time.sleep(self.delay)
+        h = {"User-Agent": self.ua, "Accept": "*/*"}
+        h.update(self.extra_headers)
+        if headers:
+            h.update(headers)
+        body = None
+        if raw_body is not None:
+            body = raw_body.encode() if isinstance(raw_body, str) else raw_body
+        elif data is not None:
+            body = urllib.parse.urlencode(data).encode()
+            h.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        req = urllib.request.Request(url, data=body, headers=h, method=method)
+        t0 = time.time()
+        try:
+            resp = self.opener.open(req, timeout=self.timeout)
+            raw = resp.read()
+            return Response(resp.getcode(), dict(resp.headers), raw, resp.geturl(), time.time() - t0)
+        except urllib.error.HTTPError as e:
+            raw = b""
+            try:
+                raw = e.read()
+            except Exception:
+                pass
+            return Response(e.code, dict(e.headers or {}), raw, url, time.time() - t0)
+        except Exception as e:
+            return Response(None, {}, b"", url, time.time() - t0, error=str(e))
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class Response:
+    def __init__(self, status, headers, body, url, elapsed, error=None):
+        self.status = status
+        self.headers = {k.lower(): v for k, v in (headers or {}).items()}
+        self.body = body or b""
+        self.url = url
+        self.elapsed = elapsed
+        self.error = error
+
+    @property
+    def text(self):
+        try:
+            return self.body.decode("utf-8", "replace")
+        except Exception:
+            return ""
+
+    @property
+    def length(self):
+        return len(self.body)
+
+    def header_blob(self):
+        line = ""
+        if self.status:
+            line = "HTTP %s\n" % self.status
+        return line + "\n".join("%s: %s" % (k, v) for k, v in self.headers.items())
+
+
+# ----------------------------------------------------------------------------
+# Parser de HTML
+# ----------------------------------------------------------------------------
+class PageParser(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.links = set()
+        self.forms = []
+        self.comments = []
+        self._cur = None
+        self.generator = None
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag in ("a", "link") and a.get("href"):
+            self.links.add(a["href"])
+        if tag in ("script", "img", "iframe", "source", "form") and a.get("src"):
+            self.links.add(a["src"])
+        if tag == "form":
+            self._cur = {"action": a.get("action", ""),
+                         "method": (a.get("method") or "GET").upper(), "inputs": []}
+        if tag in ("input", "textarea", "select") and self._cur is not None:
+            self._cur["inputs"].append({"name": a.get("name", ""),
+                                        "type": a.get("type", tag),
+                                        "value": a.get("value", "")})
+        if tag == "meta" and a.get("name", "").lower() == "generator":
+            self.generator = a.get("content")
+
+    def handle_endtag(self, tag):
+        if tag == "form" and self._cur is not None:
+            self.forms.append(self._cur)
+            self._cur = None
+
+    def handle_comment(self, data):
+        d = data.strip()
+        if d:
+            self.comments.append(d)
+
+
+# ----------------------------------------------------------------------------
+# Engine de templates (nuclei-like, em JSON)
+# ----------------------------------------------------------------------------
+class Template:
+    def __init__(self, data, path):
+        self.path = path
+        self.id = data.get("id") or os.path.basename(path)
+        self.info = data.get("info", {})
+        self.type = data.get("type", "http")   # http | fuzz
+        self.requests = data.get("requests", [])
+        self.payloads = data.get("payloads", [])
+        self.attack = data.get("attack", "params")   # params | path (fuzz)
+        self.methods = data.get("methods")           # fuzz: restringe metodo
+        self.matchers = data.get("matchers", [])
+        self.matchers_condition = data.get("matchers_condition", "or")
+        self.extractors = data.get("extractors", [])
+        self.vuln_type = data.get("vuln_type") or self.info.get("type", "vuln")
+
+    @property
+    def name(self): return self.info.get("name", self.id)
+    @property
+    def severity(self): return (self.info.get("severity") or "info").lower()
+    @property
+    def cve(self): return self.info.get("cve")
+    @property
+    def reference(self): return self.info.get("reference", [])
+    @property
+    def tags(self): return self.info.get("tags", [])
+
+
+def load_templates(dirs):
+    templates = []
+    errors = 0
+    for d in dirs:
+        if not os.path.isdir(d):
+            continue
+        for fp in sorted(glob.glob(os.path.join(d, "**", "*.json"), recursive=True)):
+            try:
+                with open(fp, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                templates.append(Template(data, fp))
+            except Exception as e:
+                errors += 1
+                print(red("[!] Template invalido %s: %s" % (fp, e)))
+    return templates, errors
+
+
+def _part_data(resp, part, payload=None):
+    if part == "status":
+        return str(resp.status or "")
+    if part == "header":
+        return resp.header_blob()
+    if part == "all":
+        return resp.header_blob() + "\n" + resp.text
+    return resp.text  # body
+
+
+def eval_matchers(mlist, condition, resp, payload=None, baseline_elapsed=0.0):
+    """Retorna (casou:bool, evidencia:str|None)."""
+    if not mlist:
+        return False, None
+    results = []
+    evidence = None
+    for m in mlist:
+        ok, ev = _eval_one(m, resp, payload, baseline_elapsed)
+        if m.get("negative"):
+            ok = not ok
+            ev = None
+        results.append(ok)
+        if ok and ev and not evidence:
+            evidence = ev
+    if condition == "and":
+        return all(results), evidence
+    return any(results), evidence
+
+
+def _eval_one(m, resp, payload, baseline_elapsed):
+    t = m.get("type", "word")
+    part = m.get("part", "body")
+    ci = not m.get("case_sensitive", False)
+
+    if t == "status":
+        return (resp.status in m.get("status", [])), (str(resp.status) if resp.status else None)
+
+    if t == "time":
+        need = float(m.get("seconds", 5))
+        slack = float(m.get("slack", 1.5))
+        ok = resp.elapsed >= (need - 0.3) and (resp.elapsed - baseline_elapsed) >= (need - slack)
+        return ok, ("resposta demorou %.1fs (base %.1fs)" % (resp.elapsed, baseline_elapsed) if ok else None)
+
+    data = _part_data(resp, part, payload)
+    hay = data.lower() if ci else data
+
+    if t == "word":
+        words = m.get("words", [])
+        words = [_subst(w, payload) for w in words]
+        cond = m.get("condition", "or")
+        hits = []
+        for w in words:
+            needle = w.lower() if ci else w
+            if needle and needle in hay:
+                hits.append(w)
+        ok = (all(w for w in words) and len(hits) == len([w for w in words if w])) if cond == "and" else bool(hits)
+        return ok, (_snippet(data, hits[0], ci) if hits else None)
+
+    if t == "regex":
+        for rx in m.get("regex", m.get("patterns", [])):
+            try:
+                mo = re.search(rx, data, re.I if ci else 0)
+            except re.error:
+                continue
+            if mo:
+                return True, mo.group(0)[:160]
+        return False, None
+
+    return False, None
+
+
+def _subst(s, payload):
+    if payload is None:
+        return s
+    return s.replace("{{payload}}", payload)
+
+
+def _snippet(data, needle, ci):
+    hay = data.lower() if ci else data
+    i = hay.find(needle.lower() if ci else needle)
+    if i < 0:
+        return needle[:160]
+    a = max(0, i - 25)
+    b = min(len(data), i + len(needle) + 25)
+    s = data[a:b].replace("\n", " ").replace("\r", " ")
+    return ("..." + s + "...").strip()[:200]
+
+
+def run_extractors(extractors, resp):
+    out = []
+    for ex in extractors:
+        part = ex.get("part", "body")
+        data = _part_data(resp, part)
+        for rx in ex.get("regex", []):
+            try:
+                mo = re.search(rx, data, re.I if not ex.get("case_sensitive") else 0)
+            except re.error:
+                continue
+            if mo:
+                out.append(mo.group(len(mo.groups()) if mo.groups() else 0))
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Modulo XSS dedicado (detecta contexto da reflexao)
+# ----------------------------------------------------------------------------
+XSS_SPECIALS = ["<", ">", "\"", "'", "`"]
+
+def xss_analyze(http, base_url, param, other_params):
+    """Injeta canary, acha reflexoes, classifica contexto e diz o payload certo.
+    Retorna lista de findings (dicts) p/ esse param."""
+    findings = []
+    marker = "gx%dz" % (int(time.time() * 1000) % 1000000)
+    canary = marker  # so alfanumerico p/ achar a posicao
+    q = dict(other_params)
+    q[param] = canary
+    url = base_url + "?" + urllib.parse.urlencode(q)
+    r = http.request(url)
+    if r.error or not r.body:
+        return findings
+    body = r.text
+    if marker not in body:
+        return findings  # nao refletido
+
+    # agora manda os caracteres especiais p/ ver quais sobrevivem sem encode
+    probe_val = marker + "".join(XSS_SPECIALS)  # ex: gx123z<>"'`
+    q[param] = probe_val
+    url2 = base_url + "?" + urllib.parse.urlencode(q, safe="<>\"'`")
+    r2 = http.request(url2)
+    body2 = r2.text if not r2.error else ""
+
+    # quais chars voltaram crus logo apos o marker
+    survived = []
+    if marker in body2:
+        after = body2.split(marker, 1)[1][:8]
+        for ch in XSS_SPECIALS:
+            if ch in after:
+                survived.append(ch)
+
+    # contexto: olha em volta da primeira reflexao do canary simples
+    idx = body.find(marker)
+    ctx_before = body[max(0, idx - 60):idx]
+    ctx_after = body[idx + len(marker): idx + len(marker) + 30]
+    context, suggested = _xss_context(ctx_before, ctx_after, survived)
+
+    confirmed = ("<" in survived and ">" in survived) or \
+                (context == "attribute" and ("\"" in survived or "'" in survived)) or \
+                (context == "script" and ("<" in survived or "'" in survived or "\"" in survived))
+
+    findings.append({
+        "param": param,
+        "location": base_url,
+        "context": context,
+        "survived": survived,
+        "reflected": True,
+        "confirmed": confirmed,
+        "suggested_payload": suggested,
+        "proof_url": url2,
+    })
+    return findings
+
+
+def _xss_context(before, after, survived):
+    low = before.lower()
+    # dentro de <script> ?
+    if low.rfind("<script") > low.rfind("</script"):
+        return "script", "';alert(document.domain)//  ou  </script><svg onload=alert(1)>"
+    # dentro de comentario HTML ?
+    if "<!--" in before and "-->" not in before:
+        return "comment", "--><svg onload=alert(1)>"
+    # dentro de atributo ? procura ultima aspa aberta sem fechar / sinal de =attr
+    m = re.search(r'=\s*(["\'])[^"\']*$', before)
+    if m:
+        quote = m.group(1)
+        return "attribute", '%s><svg onload=alert(1)>  (ou feche so: %s onmouseover=alert(1) )' % (quote, quote)
+    # atributo sem aspas
+    if re.search(r'=\s*[^"\'\s>]*$', before) and re.search(r'<\w+[^>]*$', before):
+        return "attribute-noquote", " onmouseover=alert(1) //"
+    # href/src javascript:
+    if re.search(r'(href|src)\s*=\s*["\']?[^"\']*$', low):
+        return "url", "javascript:alert(1)"
+    # texto HTML comum
+    return "html", "<svg onload=alert(1)>  ou  <script>alert(1)</script>"
+
+
+# ----------------------------------------------------------------------------
+# Scanner
+# ----------------------------------------------------------------------------
+class Scanner:
+    def __init__(self, target, http, templates, max_depth=2, max_pages=150,
+                 threads=20, wordlist=None, do_dirs=True, do_xss=True,
+                 do_templates=True, sev_filter=None, tag_filter=None, verbose=False):
+        self.target = target.rstrip("/") + "/" if not target.endswith("/") else target
+        self.http = http
+        self.templates = templates
+        self.max_depth = max_depth
+        self.max_pages = max_pages
+        self.threads = threads
+        self.wordlist = wordlist
+        self.do_dirs = do_dirs
+        self.do_xss = do_xss
+        self.do_templates = do_templates
+        self.sev_filter = sev_filter
+        self.tag_filter = tag_filter
+        self.verbose = verbose
+
+        p = urllib.parse.urlparse(self.target)
+        self.origin = "%s://%s" % (p.scheme, p.netloc)
+        self.host = p.netloc
+
+        self.visited = set()
+        self.queue = []
+        self.inj_points = []     # {base, method, param, params}
+        self._inj_seen = set()
+        self.forms = []
+        self.comments = []
+        self.tech = set()
+        self.findings = []       # unificado (templates + xss + dirs criticos)
+        self.dirs = []
+
+    def vlog(self, *a):
+        if self.verbose:
+            print(dim("  [.] " + " ".join(str(x) for x in a)))
+
+    def same_host(self, url):
+        return urllib.parse.urlparse(url).netloc in ("", self.host)
+
+    def norm(self, url, base):
+        u, _ = urllib.parse.urldefrag(urllib.parse.urljoin(base, url))
+        return u
+
+    def add_finding(self, **kw):
+        self.findings.append(kw)
+
+    # ---- crawl ----
+    def crawl(self):
+        print(bold(blue("[*] Spider a partir de %s" % self.target)))
+        self.queue.append((self.target, 0))
+        self._seed_robots()
+        count = 0
+        while self.queue and count < self.max_pages:
+            url, depth = self.queue.pop(0)
+            key = url.split("#")[0]
+            if key in self.visited:
+                continue
+            self.visited.add(key)
+            count += 1
+            r = self.http.request(url)
+            if r.error:
+                continue
+            self._fingerprint(r)
+            self._add_inj_from_url(url, "GET")
+            ctype = r.headers.get("content-type", "")
+            if "html" not in ctype and "xml" not in ctype:
+                continue
+            parser = PageParser()
+            try:
+                parser.feed(r.text)
+            except Exception:
+                continue
+            for cm in parser.comments:
+                self.comments.append((url, cm))
+            for f in parser.forms:
+                action = self.norm(f["action"] or url, url)
+                self.forms.append({"url": url, "action": action,
+                                   "method": f["method"], "inputs": f["inputs"]})
+                base = action.split("?")[0]
+                sample = {i["name"]: (i["value"] or "test") for i in f["inputs"] if i["name"]}
+                for i in f["inputs"]:
+                    if i["name"]:
+                        self._add_inj(base, f["method"], i["name"], sample)
+            for link in parser.links:
+                nu = self.norm(link, url)
+                if nu.startswith("http") and self.same_host(nu):
+                    self._add_inj_from_url(nu, "GET")
+                    if depth < self.max_depth and nu.split("#")[0] not in self.visited:
+                        self.queue.append((nu, depth + 1))
+        print(green("[+] Spider: %d paginas, %d pontos de injecao, %d forms"
+                    % (count, len(self.inj_points), len(self.forms))))
+
+    def _add_inj(self, base, method, param, params):
+        k = (base, method, param)
+        if k in self._inj_seen:
+            return
+        self._inj_seen.add(k)
+        self.inj_points.append({"base": base, "method": method, "param": param,
+                                "params": dict(params)})
+
+    def _add_inj_from_url(self, url, method):
+        p = urllib.parse.urlparse(url)
+        if not p.query:
+            return
+        base = url.split("?")[0]
+        q = urllib.parse.parse_qs(p.query, keep_blank_values=True)
+        sample = {k: (v[0] if v else "1") for k, v in q.items()}
+        for name in q:
+            self._add_inj(base, method, name, sample)
+
+    def _seed_robots(self):
+        for f in ("robots.txt", "sitemap.xml"):
+            u = urllib.parse.urljoin(self.target, f)
+            r = self.http.request(u)
+            if r.status == 200 and r.length:
+                if f == "robots.txt":
+                    for line in r.text.splitlines():
+                        m = re.match(r"(?i)\s*(?:dis)?allow\s*:\s*(\S+)", line)
+                        if m and m.group(1) != "/":
+                            full = urllib.parse.urljoin(self.target, m.group(1).lstrip("/"))
+                            if self.same_host(full):
+                                self.queue.append((full, 1))
+                else:
+                    for loc in re.findall(r"<loc>(.*?)</loc>", r.text):
+                        if self.same_host(loc.strip()):
+                            self.queue.append((loc.strip(), 1))
+
+    def _fingerprint(self, r):
+        for h in ("server", "x-powered-by", "x-aspnet-version", "x-generator", "x-runtime"):
+            if h in r.headers:
+                self.tech.add("%s: %s" % (h, r.headers[h]))
+        setck = r.headers.get("set-cookie", "")
+        for marker, name in (("PHPSESSID", "PHP"), ("JSESSIONID", "Java/Tomcat"),
+                             ("ASP.NET_SessionId", "ASP.NET"), ("laravel_session", "Laravel"),
+                             ("csrftoken", "Django"), ("connect.sid", "Express/Node")):
+            if marker in setck:
+                self.tech.add(name)
+
+    # ---- templates http (probes fixos) ----
+    def run_http_templates(self):
+        tpls = [t for t in self._selected_templates() if t.type == "http"]
+        if not tpls:
+            return
+        print(bold(blue("[*] Rodando %d templates HTTP (probes)" % len(tpls))))
+
+        def run_one(t):
+            out = []
+            for req in t.requests:
+                path = req.get("path", "/")
+                url = self._build_url(path)
+                method = req.get("method", "GET")
+                r = self.http.request(url, method=method,
+                                      raw_body=req.get("body"),
+                                      headers=req.get("headers"))
+                if r.error:
+                    continue
+                ok, ev = eval_matchers(req.get("matchers", t.matchers),
+                                       req.get("matchers_condition", t.matchers_condition), r)
+                if ok:
+                    ext = run_extractors(req.get("extractors", t.extractors), r)
+                    out.append({"template": t.id, "name": t.name, "severity": t.severity,
+                                "type": t.vuln_type, "cve": t.cve, "reference": t.reference,
+                                "matched_at": url, "evidence": (ext[0] if ext else ev),
+                                "tags": t.tags})
+                    break  # um match por template basta
+            return out
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.threads) as ex:
+            for res in ex.map(run_one, tpls):
+                for f in res:
+                    self.add_finding(**f)
+                    self._print_hit(f)
+
+    # ---- templates fuzz (injeta nos parametros) ----
+    def run_fuzz_templates(self):
+        tpls = [t for t in self._selected_templates() if t.type == "fuzz"]
+        if not tpls or not self.inj_points:
+            return
+        print(bold(blue("[*] Fuzzing: %d templates x %d pontos de injecao"
+                         % (len(tpls), len(self.inj_points)))))
+        jobs = []
+        for t in tpls:
+            for ip in self.inj_points:
+                if t.methods and ip["method"] not in t.methods:
+                    continue
+                jobs.append((t, ip))
+
+        def run_one(job):
+            t, ip = job
+            out = []
+            # baseline p/ time-based
+            baseline = 0.0
+            if any(m.get("type") == "time" for m in t.matchers):
+                b = self._send_inj(ip, "geasbaseline")
+                baseline = b.elapsed if b and not b.error else 0.0
+            for payload in t.payloads:
+                r = self._send_inj(ip, payload)
+                if r is None or r.error:
+                    continue
+                ok, ev = eval_matchers(t.matchers, t.matchers_condition, r,
+                                       payload=payload, baseline_elapsed=baseline)
+                if ok:
+                    sep = "&" if "?" in ip["base"] else "?"
+                    at = ip["base"]
+                    if ip["method"] == "GET":
+                        at = ip["base"] + sep + ip["param"] + "=" + urllib.parse.quote(payload)
+                    out.append({"template": t.id, "name": t.name, "severity": t.severity,
+                                "type": t.vuln_type, "cve": t.cve, "reference": t.reference,
+                                "matched_at": at, "param": ip["param"], "method": ip["method"],
+                                "payload": payload, "evidence": ev, "tags": t.tags})
+                    break  # confirmou esse ponto p/ esse template
+            return out
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.threads) as ex:
+            for res in ex.map(run_one, jobs):
+                for f in res:
+                    self.add_finding(**f)
+                    self._print_hit(f)
+
+    def _send_inj(self, ip, payload):
+        params = dict(ip["params"])
+        params[ip["param"]] = payload
+        if ip["method"] == "GET":
+            url = ip["base"] + "?" + urllib.parse.urlencode(params)
+            return self.http.request(url)
+        else:
+            return self.http.request(ip["base"], method="POST", data=params)
+
+    def _build_url(self, path):
+        if "{{BaseURL}}" in path:
+            return path.replace("{{BaseURL}}", self.target.rstrip("/"))
+        if path.startswith("http"):
+            return path
+        return self.origin + "/" + path.lstrip("/")
+
+    def _selected_templates(self):
+        out = []
+        for t in self.templates:
+            if self.sev_filter and t.severity not in self.sev_filter:
+                continue
+            if self.tag_filter and not (set(t.tags) & set(self.tag_filter)):
+                continue
+            out.append(t)
+        return out
+
+    # ---- XSS dedicado ----
+    def run_xss(self):
+        if not self.do_xss:
+            return
+        gets = [ip for ip in self.inj_points if ip["method"] == "GET"]
+        if not gets:
+            return
+        print(bold(blue("[*] Modulo XSS: analisando contexto de reflexao em %d parametros GET" % len(gets))))
+
+        def run_one(ip):
+            try:
+                return xss_analyze(self.http, ip["base"], ip["param"], ip["params"])
+            except Exception:
+                return []
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.threads) as ex:
+            for res in ex.map(run_one, gets):
+                for x in res:
+                    sv = "".join(x["survived"])
+                    f = {
+                        "template": "xss-context-analyzer", "name": "Cross-Site Scripting (reflexao)",
+                        "severity": "high" if x["confirmed"] else "medium",
+                        "type": "xss", "cve": None, "reference": [],
+                        "matched_at": x["proof_url"], "param": x["param"], "method": "GET",
+                        "payload": x["suggested_payload"],
+                        "evidence": "contexto=%s | chars sem encode: %s | %s" % (
+                            x["context"], sv or "(nenhum)",
+                            "CONFIRMADO" if x["confirmed"] else "refletido (precisa quebrar encode)"),
+                        "tags": ["xss"],
+                    }
+                    self.add_finding(**f)
+                    self._print_hit(f)
+
+    # ---- dir brute ----
+    def dirbrute(self):
+        if not self.do_dirs or not self.wordlist:
+            return
+        print(bold(blue("[*] Brute de diretorios/arquivos (%d entradas, %d threads)"
+                        % (len(self.wordlist), self.threads))))
+        baseline = self._baseline_404()
+
+        def check(word):
+            url = urllib.parse.urljoin(self.target, word)
+            r = self.http.request(url)
+            if r.error or r.status is None or r.status == 404:
+                return None
+            if baseline and r.status == 200 and baseline["len"] and \
+               abs(r.length - baseline["len"]) < 16 and baseline["status"] == 200:
+                return None
+            if r.status in (200, 201, 204, 301, 302, 307, 308, 401, 403, 405, 500):
+                loc = r.headers.get("location", "")
+                note = ("-> " + loc) if r.status in (301, 302, 307, 308) and loc else ""
+                if r.status in (401, 403):
+                    note = "(protegido - tente bypass)"
+                sensitive = any(k in word for k in (".git", ".env", ".svn", "config", "backup",
+                                                     ".sql", "id_rsa", "flag", "secret", "wp-config",
+                                                     ".bak", "dump", "credential"))
+                if sensitive and r.status in (200, 301, 302):
+                    self.add_finding(template="exposed-file", name="Arquivo sensivel exposto",
+                                     severity="high", type="exposure", cve=None, reference=[],
+                                     matched_at=url, evidence="HTTP %s (%dB)" % (r.status, r.length),
+                                     tags=["exposure"])
+                return {"url": url, "status": r.status, "length": r.length, "note": note}
+            return None
+
+        res = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=self.threads) as ex:
+            for r in ex.map(check, self.wordlist):
+                if r:
+                    res.append(r)
+                    self._print_dir(r)
+        self.dirs = sorted(res, key=lambda x: (x["status"], x["url"]))
+        print(green("[+] Brute: %d caminhos respondendo" % len(self.dirs)))
+
+    def _baseline_404(self):
+        rnd = "geas_nao_existe_%d" % (int(time.time()) % 99999)
+        r = self.http.request(urllib.parse.urljoin(self.target, rnd))
+        return None if r.status is None else {"status": r.status, "len": r.length}
+
+    def _print_dir(self, res):
+        s = res["status"]
+        tag = str(s)
+        if s == 200: tag = green(tag)
+        elif s in (301, 302, 307, 308): tag = cyan(tag)
+        elif s in (401, 403): tag = yellow(tag)
+        elif s >= 500: tag = red(tag)
+        print("    [%s] %s %s" % (tag, res["url"], dim(res["note"])))
+
+    # ---- saida nuclei-like por achado ----
+    def _print_hit(self, f):
+        if f.get("cve"):
+            tag = "[%s] [%s]" % (bold(f["cve"]), f["type"])
+        else:
+            tag = "[%s]" % bold(f["type"])
+        print("  [%s] %s %s" % (sev(f["severity"]), tag, f["matched_at"]))
+        if f.get("param"):
+            print("        " + dim("param: %s (%s)  payload: %s" % (
+                f["param"], f.get("method", "GET"), _short(f.get("payload", ""), 70))))
+        if f.get("evidence"):
+            print("        " + dim("evidencia: " + _short(str(f["evidence"]), 120)))
+
+    # ---- relatorio final ----
+    def report(self, json_path=None):
+        print()
+        print(bold(mag("=" * 72)))
+        print(bold(mag("  RELATORIO geas - %s" % self.target)))
+        print(bold(mag("=" * 72)))
+
+        if self.tech:
+            print(bold("\n[ Tecnologias ]"))
+            for t in sorted(self.tech):
+                print("  - " + t)
+
+        if self.comments:
+            print(bold("\n[ Comentarios HTML (podem vazar dicas/flags) ]"))
+            for url, cm in self.comments[:12]:
+                print("  " + dim(url) + " -> " + yellow(_short(cm, 110)))
+
+        # agrupa findings por severidade
+        order = ["critical", "high", "medium", "low", "info"]
+        byev = defaultdict(list)
+        for f in self.findings:
+            byev[f["severity"]].append(f)
+        total = len(self.findings)
+        print(bold("\n[ Vulnerabilidades / achados: %d ]" % total))
+        if not total:
+            print(dim("  nada casou com os templates. Tente --full, mais templates, ou -w com wordlist maior."))
+        for s in order:
+            for f in sorted(byev.get(s, []), key=lambda x: x["type"]):
+                label = f.get("cve") or f["type"]
+                print("\n  [%s] %s" % (sev(s), bold(f["name"])))
+                print("     tipo: %s%s" % (f["type"], ("  | " + f["cve"]) if f.get("cve") else ""))
+                print("     onde: " + f["matched_at"])
+                if f.get("param"):
+                    print("     param: %s (%s)" % (f["param"], f.get("method", "GET")))
+                if f.get("payload"):
+                    print("     payload: " + _short(str(f["payload"]), 100))
+                if f.get("evidence"):
+                    print("     evidencia: " + _short(str(f["evidence"]), 140))
+                for ref in (f.get("reference") or [])[:2]:
+                    print("     ref: " + ref)
+
+        self._next_steps()
+
+        if json_path:
+            data = {"target": self.target, "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "technologies": sorted(self.tech),
+                    "comments": [{"url": u, "comment": c} for u, c in self.comments],
+                    "findings": self.findings, "directories": self.dirs,
+                    "injection_points": [{"url": i["base"], "param": i["param"],
+                                          "method": i["method"]} for i in self.inj_points]}
+            with open(json_path, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, indent=2, ensure_ascii=False)
+            print(green("\n[+] JSON salvo em: %s" % json_path))
+
+    def _next_steps(self):
+        t = self.target
+        print(bold(blue("\n[ Proximos passos (ferramentas externas) ]")))
+        steps = ["nuclei -u %s -severity low,medium,high,critical" % t,
+                 "ffuf -u %sFUZZ -w /usr/share/seclists/Discovery/Web-Content/raft-medium-files.txt -fc 404" % t,
+                 "nikto -h %s" % t]
+        sqli = next((f for f in self.findings if f["type"] == "sqli" and f.get("param")), None)
+        if sqli:
+            steps.insert(0, "sqlmap -u '%s' --batch --level=5 --risk=3 --dbs" % sqli["matched_at"])
+        if any(".git" in f["matched_at"] for f in self.findings):
+            steps.insert(0, "git-dumper %s.git/ ./dump   # .git exposto!" % t)
+        for s in steps:
+            print("  $ " + s)
+
+
+def _short(s, n):
+    s = str(s).replace("\n", " ").replace("\r", " ")
+    return s if len(s) <= n else s[:n] + "..."
+
+
+# ----------------------------------------------------------------------------
+# main
+# ----------------------------------------------------------------------------
+def load_wordlist(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        return [l.strip() for l in fh if l.strip() and not l.startswith("#")]
+
+
+def default_wordlist():
+    wl = os.path.join(SCRIPT_DIR, "wordlists", "common.txt")
+    if os.path.isfile(wl):
+        return load_wordlist(wl)
+    return []
+
+
+def parse_headers(items):
+    h = {}
+    for it in items or []:
+        if ":" in it:
+            k, v = it.split(":", 1)
+            h[k.strip()] = v.strip()
+    return h
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="geas - scanner web por templates (CTF / pentest autorizado)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""exemplos:
+  python geas.py http://10.10.10.10/
+  python geas.py http://alvo:8080/ --full -o out.json
+  python geas.py https://alvo/ --insecure --cookie 'PHPSESSID=abc'
+  python geas.py http://alvo/ --xss-only
+  python geas.py http://alvo/ --tags cve,lfi --severity high,critical
+  python geas.py http://alvo/ -T ./meus-templates -w /usr/share/seclists/.../common.txt
+""")
+    ap.add_argument("target", help="URL alvo")
+    ap.add_argument("-o", "--output", help="salva relatorio JSON")
+    ap.add_argument("-w", "--wordlist", help="wordlist custom p/ brute (senao usa a embutida)")
+    ap.add_argument("-T", "--templates", action="append", default=[],
+                    help="diretorio extra de templates (repetivel)")
+    ap.add_argument("--depth", type=int, default=2)
+    ap.add_argument("--max-pages", type=int, default=150)
+    ap.add_argument("-t", "--threads", type=int, default=20)
+    ap.add_argument("--timeout", type=int, default=10)
+    ap.add_argument("--delay", type=float, default=0.0)
+    ap.add_argument("--tags", help="so templates com estas tags (csv): cve,lfi,xss,sqli,...")
+    ap.add_argument("--severity", help="so estas severidades (csv): critical,high,medium,low,info")
+    ap.add_argument("--full", action="store_true", help="spider mais fundo e mais paginas")
+    ap.add_argument("--no-dirs", action="store_true")
+    ap.add_argument("--no-xss", action="store_true")
+    ap.add_argument("--no-templates", action="store_true")
+    ap.add_argument("--no-crawl", action="store_true")
+    ap.add_argument("--xss-only", action="store_true", help="so spider + modulo XSS")
+    ap.add_argument("--list-templates", action="store_true", help="lista templates e sai")
+    ap.add_argument("--insecure", "-k", action="store_true")
+    ap.add_argument("-H", "--header", action="append")
+    ap.add_argument("--cookie")
+    ap.add_argument("-A", "--user-agent")
+    ap.add_argument("--proxy", help="ex: http://127.0.0.1:8080 (Burp)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("--version", action="version", version="geas " + VERSION)
+    args = ap.parse_args()
+
+    C.setup()
+    tpl_dirs = [os.path.join(SCRIPT_DIR, "templates")] + args.templates
+    templates, terr = load_templates(tpl_dirs)
+
+    if args.list_templates:
+        banner()
+        print(bold("Templates carregados: %d" % len(templates)))
+        for t in sorted(templates, key=lambda x: (x.type, x.severity, x.id)):
+            print("  [%s] [%s] %s - %s %s" % (
+                t.type, sev(t.severity), bold(t.id), t.name,
+                dim("(" + ",".join(t.tags) + ")") if t.tags else ""))
+        return
+
+    if not re.match(r"^https?://", args.target):
+        args.target = "http://" + args.target
+
+    banner()
+    print(dim("[.] %d templates carregados de: %s" % (len(templates), ", ".join(tpl_dirs))))
+
+    depth, max_pages = args.depth, args.max_pages
+    if args.full:
+        depth, max_pages = max(depth, 3), max(max_pages, 400)
+
+    wl = None
+    if not args.no_dirs and not args.xss_only:
+        wl = load_wordlist(args.wordlist) if args.wordlist else default_wordlist()
+
+    http = HttpClient(timeout=args.timeout, insecure=args.insecure,
+                      headers=parse_headers(args.header), cookie=args.cookie,
+                      user_agent=args.user_agent, proxy=args.proxy, delay=args.delay)
+
+    probe = http.request(args.target)
+    if probe.error:
+        print(red("[!] Nao acessei o alvo: %s" % probe.error))
+        print(dim("    cheque host/porta, use --insecure p/ TLS self-signed, ou --proxy."))
+        sys.exit(1)
+    print(green("[+] Alvo respondeu: HTTP %s (%d bytes)\n" % (probe.status, probe.length)))
+
+    sev_filter = [s.strip().lower() for s in args.severity.split(",")] if args.severity else None
+    tag_filter = [s.strip().lower() for s in args.tags.split(",")] if args.tags else None
+
+    sc = Scanner(args.target, http, templates, max_depth=depth, max_pages=max_pages,
+                 threads=args.threads, wordlist=wl,
+                 do_dirs=not args.no_dirs and not args.xss_only,
+                 do_xss=not args.no_xss,
+                 do_templates=not args.no_templates and not args.xss_only,
+                 sev_filter=sev_filter, tag_filter=tag_filter, verbose=args.verbose)
+
+    try:
+        if args.no_crawl:
+            sc.visited.add(args.target)
+            sc._fingerprint(probe)
+            sc._add_inj_from_url(args.target, "GET")
+            parser = PageParser()
+            parser.feed(probe.text)
+            for cm in parser.comments:
+                sc.comments.append((args.target, cm))
+            for f in parser.forms:
+                action = sc.norm(f["action"] or args.target, args.target)
+                base = action.split("?")[0]
+                sample = {i["name"]: (i["value"] or "test") for i in f["inputs"] if i["name"]}
+                for i in f["inputs"]:
+                    if i["name"]:
+                        sc._add_inj(base, f["method"], i["name"], sample)
+        else:
+            sc.crawl()
+
+        if sc.do_templates:
+            sc.run_http_templates()
+            sc.run_fuzz_templates()
+        sc.run_xss()
+        sc.dirbrute()
+        sc.report(json_path=args.output)
+    except KeyboardInterrupt:
+        print(yellow("\n[!] Interrompido. Relatorio parcial..."))
+        sc.report(json_path=args.output)
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()

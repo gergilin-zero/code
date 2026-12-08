@@ -1,0 +1,13 @@
+{
+  "id": "missing-x-frame-options",
+  "type": "http",
+  "info": {"name": "X-Frame-Options ausente (possivel clickjacking)", "severity": "info",
+           "type": "misconfig", "tags": ["misconfig", "headers"]},
+  "requests": [
+    {"method": "GET", "path": "/", "matchers_condition": "and",
+     "matchers": [
+       {"type": "status", "status": [200]},
+       {"type": "word", "part": "header", "words": ["x-frame-options", "content-security-policy"], "condition": "or", "negative": true}
+     ]}
+  ]
+}

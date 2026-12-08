@@ -1,0 +1,19 @@
+{
+  "id": "git-config-exposed",
+  "type": "http",
+  "info": {
+    "name": ".git/config exposto (repositorio versionado acessivel)",
+    "severity": "high",
+    "type": "exposure",
+    "description": "Pasta .git acessivel permite baixar o codigo-fonte com git-dumper.",
+    "reference": ["https://github.com/arthaud/git-dumper"],
+    "tags": ["exposure", "git", "source-leak"]
+  },
+  "requests": [
+    {"method": "GET", "path": "/.git/config", "matchers_condition": "and",
+     "matchers": [
+       {"type": "status", "status": [200]},
+       {"type": "word", "part": "body", "words": ["[core]", "repositoryformatversion"], "condition": "or"}
+     ]}
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "env-file-exposed",
+  "type": "http",
+  "info": {
+    "name": "Arquivo .env exposto (segredos de aplicacao)",
+    "severity": "high",
+    "type": "exposure",
+    "description": ".env expoe credenciais de banco, chaves de API e APP_KEY.",
+    "tags": ["exposure", "env", "secret"]
+  },
+  "requests": [
+    {"method": "GET", "path": "/.env", "matchers_condition": "and",
+     "matchers": [
+       {"type": "status", "status": [200]},
+       {"type": "regex", "part": "body", "regex": ["(?m)^(APP_KEY|DB_PASSWORD|DB_HOST|SECRET|AWS_)"]}
+     ],
+     "extractors": [{"type": "regex", "part": "body", "regex": ["(?m)^(DB_PASSWORD|APP_KEY)=.*$"]}]}
+  ]
+}

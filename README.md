@@ -1,103 +1,183 @@
-# ctfscan
+# geas
 
-Scanner de recon web no estilo **nuclei/nikto**, focado em **CTF** e pentest autorizado.
+Scanner web **por templates** para CTF e pentest autorizado — o melhor do **nikto** + **nuclei** num só lugar, em Python puro (stdlib), rodando igual em **Linux e Windows**.
 
 Em uma passada ele:
 
 - faz **spider** no alvo e acha URLs, parâmetros e formulários;
-- identifica **onde dá pra tentar** XSS, SQLi, LFI/RFI, RCE, SSTI, SSRF, IDOR, upload e falhas de auth — classificando cada parâmetro/campo real;
-- **confirma reflexão** de parâmetros (injeta um marcador único e vê se volta no HTML → superfície real de XSS/SSTI);
-- faz **brute de diretórios e arquivos** (wordlist embutida com foco CTF: `.git`, `.env`, backups, `flag.txt`, painéis admin, etc.);
-- faz **fingerprint de tecnologia** (headers, cookies, `<meta generator>`) e sugere **CVEs** conhecidos;
-- extrai **comentários HTML** (em CTF costumam vazar dicas/flags);
-- aponta **headers de segurança ausentes**;
-- sugere os **próximos comandos** (sqlmap, ffuf, nuclei, nikto, git-dumper…) já montados com o alvo.
-
-Roda em **Linux e Windows**, Python 3.7+, **sem dependências externas** (só a stdlib).
+- roda uma **engine de templates JSON** (igual nuclei) que mostra **a parte vulnerável e sobre o quê** — XSS, SQLi, LFI, RCE, SSTI, open redirect, CVEs, arquivos expostos, misconfig — com severidade, tipo, CVE e referência;
+- tem um **módulo de XSS dedicado e inteligente**: detecta o **contexto da reflexão** (HTML, atributo, `<script>`, comentário), vê **quais caracteres passam sem encode** e diz **o payload exato** que quebra o contexto;
+- faz **brute de diretórios/arquivos** com wordlist (embutida ou sua);
+- faz **fingerprint de tecnologia** e extrai **comentários HTML** (vazam dicas/flags em CTF);
+- exporta **relatório em JSON** e sugere os **próximos comandos** (sqlmap, ffuf, nuclei, nikto, git-dumper).
 
 > ⚠️ Use **somente** contra alvos que você tem autorização para testar (CTF, laboratórios, pentest com escopo).
 
+## Por que templates?
+
+A lógica das checagens mora em `templates/*.json`, **separada do código**. Você alimenta vulns/CVEs novos criando um arquivo JSON — **sem reescrever o `geas.py`**. É o modelo do nuclei, mas em JSON e mais simples.
+
+```
+geas.py
+templates/
+  cve/          # CVEs (Apache 2.4.49, Spring Actuator, ...)
+  exposures/    # .git, .env, phpinfo, .DS_Store, ...
+  fuzz/         # xss, sqli (erro e time-based), lfi, ssti, cmd injection, open redirect
+  misconfig/    # directory listing, headers ausentes, ...
+wordlists/
+  common.txt    # wordlist de brute (foco CTF)
+```
+
 ## Instalação
 
-Nenhuma. Só precisa do Python 3.
+Nenhuma. Só Python 3.7+.
 
 ```bash
-git clone <este repo>
-cd teste
-python3 ctfscan.py --help
+git clone <este repo> && cd teste
+python3 geas.py --help
 ```
 
-No Windows:
-
-```bash
-python ctfscan.py --help
-```
+No Windows: `python geas.py --help`
 
 ## Uso
 
 ```bash
-# scan padrão (spider depth 2 + classificação + brute de dirs)
-python3 ctfscan.py http://10.10.10.10/
-
-# modo completo (spider mais fundo, mais páginas)
-python3 ctfscan.py http://alvo:8080/ --full -o relatorio.json
-
-# alvo HTTPS com certificado self-signed (comum em CTF)
-python3 ctfscan.py https://alvo/ --insecure
-
-# autenticado (cookie de sessão / header)
-python3 ctfscan.py http://alvo/ --cookie 'PHPSESSID=abc123' -H 'Authorization: Bearer xxx'
-
-# passando pelo Burp pra inspecionar o tráfego
-python3 ctfscan.py http://alvo/ --proxy http://127.0.0.1:8080
-
-# wordlist própria pro brute de diretórios
-python3 ctfscan.py http://alvo/ -w /usr/share/seclists/Discovery/Web-Content/common.txt
-
-# só a URL dada, sem spider e sem brute
-python3 ctfscan.py http://alvo/pagina.php --no-crawl --no-dirs
+# scan completo (spider + templates + XSS + brute de dirs)
+python3 geas.py http://10.10.10.10/
 ```
+
+```bash
+# modo full (spider mais fundo) e salva JSON
+python3 geas.py http://alvo:8080/ --full -o out.json
+```
+
+```bash
+# HTTPS self-signed (comum em CTF) e autenticado
+python3 geas.py https://alvo/ --insecure --cookie 'PHPSESSID=abc' -H 'Authorization: Bearer xxx'
+```
+
+```bash
+# só o módulo de XSS (contexto + chars que passam)
+python3 geas.py http://alvo/ --xss-only
+```
+
+```bash
+# filtra por tag e severidade
+python3 geas.py http://alvo/ --tags cve,lfi,sqli --severity high,critical
+```
+
+```bash
+# seus próprios templates + wordlist do SecLists, passando pelo Burp
+python3 geas.py http://alvo/ -T ./meus-templates \
+  -w /usr/share/seclists/Discovery/Web-Content/common.txt --proxy http://127.0.0.1:8080
+```
+
+```bash
+# ver o que está carregado
+python3 geas.py x --list-templates
+```
+
+## Como ler a saída
+
+Cada achado sai estilo nuclei — severidade, tipo/CVE, **onde** e a **evidência** (a parte que casou):
+
+```
+[CRITICAL] [rce] http://alvo/ping.php?host=%3Bid
+        param: host (GET)  payload: ;id
+        evidencia: uid=33(www-data) gid=33(www-data)
+
+[HIGH] [lfi] http://alvo/view.php?file=/etc/passwd
+        evidencia: root:x:0:0:
+
+[HIGH] [xss] http://alvo/search.php?q=gx..z<>"'`
+        evidencia: contexto=html | chars sem encode: <>"'` | CONFIRMADO
+```
+
+## Escrevendo um template
+
+Dois tipos. **`http`** testa caminhos fixos (CVEs, arquivos expostos). **`fuzz`** injeta payloads em cada parâmetro que o spider achou.
+
+### Template `http` (probe fixo)
+
+```json
+{
+  "id": "git-config-exposed",
+  "type": "http",
+  "info": {
+    "name": ".git/config exposto",
+    "severity": "high",
+    "type": "exposure",
+    "cve": null,
+    "reference": ["https://github.com/arthaud/git-dumper"],
+    "tags": ["exposure", "git"]
+  },
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/.git/config",
+      "matchers_condition": "and",
+      "matchers": [
+        {"type": "status", "status": [200]},
+        {"type": "word", "part": "body", "words": ["[core]"]}
+      ],
+      "extractors": [{"type": "regex", "part": "body", "regex": ["repositoryformatversion = \\d"]}]
+    }
+  ]
+}
+```
+
+### Template `fuzz` (injeta nos parâmetros)
+
+```json
+{
+  "id": "sqli-error-based",
+  "type": "fuzz",
+  "vuln_type": "sqli",
+  "info": {"name": "SQL Injection (error-based)", "severity": "high", "type": "sqli", "tags": ["sqli"]},
+  "payloads": ["'", "\"", "')"],
+  "matchers_condition": "or",
+  "matchers": [
+    {"type": "regex", "part": "body", "regex": ["SQL syntax.*MySQL", "ORA-[0-9]{5}"]}
+  ]
+}
+```
+
+### Referência de matchers
+
+| campo | valores |
+|-------|---------|
+| `type` | `word`, `regex`, `status`, `time` |
+| `part` | `body` (padrão), `header`, `all`, `status` |
+| `words` / `regex` | lista de termos/padrões (regex aceita Python `re`) |
+| `status` | lista de códigos (ex: `[200, 301]`) |
+| `seconds` | para `time`: atraso mínimo (blind time-based) |
+| `condition` | `or` (padrão) / `and` entre os `words` do matcher |
+| `case_sensitive` | `true`/`false` (padrão false) |
+| `negative` | `true` inverte o matcher (ex: header ausente) |
+| `matchers_condition` | `or` (padrão) / `and` entre os matchers |
+
+Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o próprio payload refletido (XSS). Coloque o arquivo em `templates/` (qualquer subpasta) ou passe uma pasta extra com `-T`.
 
 ## Opções principais
 
 | flag | o que faz |
 |------|-----------|
-| `-o, --output` | salva relatório em JSON |
+| `-o, --output` | salva relatório JSON |
 | `-w, --wordlist` | wordlist custom pro brute |
-| `--depth N` | profundidade do spider (padrão 2) |
-| `--max-pages N` | limite de páginas no spider (padrão 150) |
-| `-t, --threads N` | threads do brute (padrão 20) |
-| `--timeout N` | timeout por request (padrão 10s) |
-| `--delay N` | delay entre requests (anti rate-limit) |
-| `--full` | modo completo (depth 3, mais páginas) |
-| `--no-dirs` | não faz brute de diretórios |
-| `--no-reflect` | não testa reflexão de parâmetros |
-| `--no-crawl` | não faz spider (só a URL dada) |
+| `-T, --templates` | pasta extra de templates (repetível) |
+| `--tags` | só templates com estas tags (csv) |
+| `--severity` | só estas severidades (csv) |
+| `--xss-only` | só spider + módulo XSS |
+| `--list-templates` | lista os templates e sai |
+| `--no-dirs` / `--no-xss` / `--no-templates` / `--no-crawl` | desliga etapas |
+| `--full` | spider mais fundo e mais páginas |
 | `--insecure, -k` | ignora erro de certificado TLS |
-| `-H, --header` | header extra (repetível) |
-| `--cookie` | cookie(s) pra requests autenticados |
-| `--proxy` | proxy (ex: Burp em `http://127.0.0.1:8080`) |
-| `-A, --user-agent` | User-Agent custom |
-| `-v, --verbose` | saída verbosa |
-
-## O que cada tipo de vuln significa no relatório
-
-- **SQLI** — o parâmetro provavelmente entra numa query SQL. Teste `'`, `' OR 1=1-- -`, depois `sqlmap`.
-- **LFI** — parece alimentar `include()`/`readfile()`. Teste `../../../../etc/passwd`, `php://filter`, wrappers.
-- **XSS** — valor refletido no HTML. Confirmado quando aparece `[REFLETIDO]`. Teste `<script>`, `onerror`, etc.
-- **SSTI** — pode cair num motor de template. Teste `{{7*7}}` → se virar `49`, é SSTI.
-- **RCE** — pode chegar a `system()`/`exec()`. Teste `; id`, `| id`, `$(id)`.
-- **SSRF** — aceita URL/host. Teste `http://127.0.0.1`, `http://169.254.169.254/` (metadata), `file://`.
-- **IDOR** — identificador direto de objeto. Troque o valor por vizinhos / de outro usuário.
-- **UPLOAD** — campo de upload. Teste bypass de extensão/MIME, webshell.
-- **AUTH** — campo de login/estado. Credenciais default, SQLi no login, manipular `role`/`is_admin`, JWT.
-
-## Saída JSON
-
-Com `-o out.json` você recebe um objeto com: `technologies`, `cve_hints`, `security_headers_missing`, `interesting` (arquivos sensíveis), `comments`, `injection_points`, `directories` e `forms` — fácil de integrar com outros scripts.
+| `-H, --header` / `--cookie` / `-A` | headers / cookie / User-Agent |
+| `--proxy` | proxy (ex: Burp `http://127.0.0.1:8080`) |
+| `--depth` / `--max-pages` / `-t` / `--timeout` / `--delay` | ajustes do spider/brute |
 
 ## Observações
 
-- A wordlist embutida é pequena e focada em CTF. Pra brute sério, passe uma do **SecLists** com `-w`.
-- A detecção de reflexão é passiva/segura: injeta só um marcador alfanumérico, não dispara payloads de verdade.
-- A base de CVEs é curada e serve pra **orientar a pesquisa** — sempre confirme a versão exata e valide manualmente.
+- A detecção de XSS/injeção é **ativa**: dispara payloads nos parâmetros. Rode só em alvos autorizados.
+- A base de templates é um ponto de partida — a ideia é você ir **alimentando** com CVEs e checagens novas.
+- Para brute sério, use uma wordlist do **SecLists** com `-w`.

@@ -1,0 +1,21 @@
+{
+  "id": "xss-reflected",
+  "type": "fuzz",
+  "attack": "params",
+  "vuln_type": "xss",
+  "info": {
+    "name": "Reflected XSS (payload refletido sem encode)",
+    "severity": "high",
+    "type": "xss",
+    "description": "Payload com tags HTML volta cru na resposta - XSS refletido.",
+    "tags": ["xss", "injection", "fuzz"]
+  },
+  "payloads": [
+    "geas\"><svg/onload=alert(1)>", "geas'><svg/onload=alert(1)>",
+    "geas<script>alert(1)</script>"
+  ],
+  "matchers_condition": "or",
+  "matchers": [
+    {"type": "word", "part": "body", "words": ["{{payload}}"], "case_sensitive": true}
+  ]
+}

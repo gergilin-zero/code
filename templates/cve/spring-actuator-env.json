@@ -1,0 +1,19 @@
+{
+  "id": "spring-actuator-env-exposed",
+  "type": "http",
+  "info": {
+    "name": "Spring Boot Actuator /env exposto",
+    "severity": "high",
+    "type": "exposure",
+    "description": "Endpoint actuator/env exposto pode vazar segredos e permitir RCE em algumas versoes.",
+    "reference": ["https://docs.spring.io/spring-boot/docs/current/actuator-api/htmlsingle/"],
+    "tags": ["cve", "spring", "exposure", "actuator"]
+  },
+  "requests": [
+    {"method": "GET", "path": "/actuator/env", "matchers_condition": "and",
+     "matchers": [
+       {"type": "status", "status": [200]},
+       {"type": "word", "part": "body", "words": ["propertySources", "systemProperties"], "condition": "or"}
+     ]}
+  ]
+}
