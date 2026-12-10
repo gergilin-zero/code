@@ -106,6 +106,15 @@ python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json \
 4. Ao achar, confirma o reset com a senha definida em `--new-password` (padrão `Geas!Reset123`).
 5. Loga de verdade com essa senha nova e busca os endpoints `current-user`, mostrando o que foi exposto (igual ao `--brute-login`).
 
+**Trava de segurança:** nessa API não existe um passo de "só verificar o OTP" separado do reset — a mesma chamada que confirma o código já troca a senha de verdade. Por isso, **o `--brute-otp` só dispara o envio do OTP e para** nesse ponto, a não ser que você passe `--confirm-reset` explicitamente:
+
+```bash
+python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json \
+  --brute-otp email_alvo@dominio.com --otp-digits 4 --confirm-reset
+```
+
+Isso evita resetar a senha de uma conta real sem querer, principalmente em programas de bug bounty onde isso é um passo intrusivo — use `--confirm-reset` só quando tiver certeza de que pode mudar a senha daquele alvo (lab/CTF autorizado, ou conta de teste no programa).
+
 ## Impacto real de um BOLA confirmado (flag em CTF, PII em bug bounty)
 
 Quando `--test` confirma um BOLA, não basta provar que o id vizinho responde: o que importa (sobretudo em bug bounty) é **o que foi exposto**. Então o geas varre uma faixa maior de ids (1 a 30) e procura:
@@ -124,12 +133,43 @@ python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json \
   --brute-login email_alvo@dominio.com
 ```
 
-- `--brute-login EMAIL[,EMAIL2,...]` — aceita uma lista separada por vírgula ou um arquivo com um e-mail por linha.
-- `--brute-passwords ARQ` — wordlist de senhas (uma por linha). Sem isso, usa uma lista pequena embutida; numa Pwnbox, prefira o SecLists de verdade: `/opt/useful/seclists/Passwords/Common-Credentials/xato-net-10-million-passwords-10000.txt`.
+- `--brute-login EMAIL[,EMAIL2,...]_ou_ARQ` — aceita um e-mail/usuário, uma **lista separada por vírgula** ou um **arquivo (wordlist)** com um usuário/e-mail por linha. Funciona pra brute-force de vários usuários de uma vez, não só um.
+- `--brute-passwords ARQ_ou_lista` — mesma regra pra senha: arquivo (wordlist, uma por linha) ou lista separada por vírgula. Sem isso, usa uma lista pequena embutida; numa Pwnbox, prefira o SecLists de verdade: `/opt/useful/seclists/Passwords/Common-Credentials/xato-net-10-million-passwords-10000.txt`.
 - `--brute-login-path TRECHO` — quando a API tem mais de um endpoint de login (ex: customers vs suppliers), filtra por um trecho do caminho.
 - `--brute-max N` — limite de tentativas (padrão 20000).
 
 Ao achar uma credencial válida, o geas **loga de verdade**, pega o JWT da resposta e busca os endpoints `current-user` da própria spec com esse token — mostrando o dado exposto (e rodando a mesma detecção de flag/PII do BOLA) sem você precisar repetir o login na mão.
+
+### Em qualquer API, sem precisar de Swagger/OpenAPI
+
+Nem toda API de bug bounty publica uma spec OpenAPI. Pra isso, aponte o endpoint de login na mão com `--login-url` — `--brute-login`, `--enum-users` e o dump pós-login passam a funcionar sem `--openapi`:
+
+```bash
+python3 geas.py http://alvo/ \
+  --login-url http://alvo/api/login --login-user-field email --login-pass-field password \
+  --brute-login usuarios.txt --brute-passwords senhas.txt \
+  --authed-urls http://alvo/api/me,http://alvo/api/orders
+```
+
+- `--login-url URL` — endpoint de login absoluto, usado no lugar da autodetecção via `--openapi`.
+- `--login-user-field NOME` / `--login-pass-field NOME` — nomes dos campos no corpo JSON (padrão `email`/`password`).
+- `--login-method METODO` — método HTTP do login (padrão `POST`).
+- `--authed-urls URL[,URL2,...]` — sem `--openapi` pra achar sozinho os endpoints `current-user`, informe na mão quais URLs autenticadas buscar com o token/sessão obtido, em busca de dado sensível/flag.
+
+### Enumeração de usuário/e-mail (CWE-204)
+
+Antes (ou em vez) de gastar tempo tentando senha, vale checar se o próprio login **revela quem tem conta**: muita API responde diferente (status, mensagem, ou até o tempo de resposta) pra "usuário não existe" vs "senha errada". O `--enum-users` testa isso sem precisar acertar senha nenhuma:
+
+```bash
+python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json \
+  --enum-users emails.txt
+# ou, em qualquer API, sem spec:
+python3 geas.py http://alvo/ --login-url http://alvo/api/login --enum-users emails.txt
+```
+
+- `--enum-users ARQ_ou_lista` — aceita arquivo (um usuário/e-mail por linha) ou lista separada por vírgula, igual `--brute-login`.
+- Compara a resposta de cada candidato com a de um usuário inventado; se o status/corpo for diferente (ou o tempo de resposta destoar bastante), marca como `USUARIO/EMAIL EXISTE (provavel)` com referência CWE-204.
+- A parte de tempo de resposta é uma heurística (rede instável pode dar falso positivo) — o geas avisa quando ela entra na detecção; confie mais no sinal de resposta diferente.
 
 ## Endpoints que exigem autenticacao (401/403)
 
@@ -309,6 +349,12 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `--top10` | mostra as 20 classes de risco de bug bounty (`assets/top10_2026.json`) e a cobertura real do geas (coberto / parcial / falta), e sai |
 | `--no-native` | não roda as checagens nativas (rodam por padrão, sem parâmetros) |
 | `--openapi URL_ou_ARQ` | lê uma spec OpenAPI/Swagger e monta o inventário de endpoints por grupo; com alvo, também alimenta SQLi/IDOR/`--test` nos parâmetros de caminho da API |
+| `--brute-login EMAIL[,...]_ou_ARQ` / `--brute-passwords ARQ_ou_lista` | brute-force de login (CWE-307); ambos aceitam lista separada por vírgula ou arquivo-wordlist, pra usuário e senha |
+| `--enum-users ARQ_ou_lista` | enumeração de usuário/e-mail no login (CWE-204), sem precisar acertar senha |
+| `--login-url URL` / `--login-user-field` / `--login-pass-field` / `--login-method` | aponta o endpoint de login na mão, pra `--brute-login`/`--enum-users` funcionarem em qualquer API, sem `--openapi` |
+| `--authed-urls URL[,...]` | sem `--openapi`: URLs autenticadas a buscar com o token obtido no login, em busca de dado sensível/flag |
+| `--brute-otp EMAIL` / `--otp-digits N` / `--new-password` | reset de senha via OTP fraco (CWE-307/640); requer `--openapi` e, pra confirmar o reset de verdade, `--confirm-reset` |
+| `--confirm-reset` | autoriza o `--brute-otp` a confirmar o reset de senha de verdade (sem essa flag, só dispara o envio do OTP) |
 | `--intel` | com alvo: roda o scan normal e, ao final, mostra **só as CVEs do catálogo KEV (CISA) que de fato bateram** no alvo — `VULNERAVEL (confirmado)` quando um template local da CVE exata disparou, `POSSIVEL` quando a tecnologia detectada bate com o produto da CVE mas o geas não tem teste pra confirmar. Sem alvo, lista o catálogo inteiro |
 | `--intel-all` | com `--intel` e alvo, também lista o catálogo KEV inteiro (não só o confirmado/possível) |
 | `--intel-file JSON` | usa um catálogo KEV local (para uso offline ou se o acesso à CISA estiver bloqueado) |
