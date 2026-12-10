@@ -234,7 +234,8 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `--report ARQ.md` | gera rascunho de relatório de bug em Markdown para cada achado **CONFIRMADO** (use com `--test`): título, severidade, local, evidência, verificação, correção sugerida e referências |
 | `--top10` | mostra as 20 classes de risco de bug bounty (`assets/top10_2026.json`) e a cobertura real do geas (coberto / parcial / falta), e sai |
 | `--no-native` | não roda as checagens nativas (rodam por padrão, sem parâmetros) |
-| `--intel` | lista as vulnerabilidades **web exploradas agora** (catálogo KEV da CISA, buscado na sua máquina) e, com alvo, cruza com as tecnologias detectadas e mostra alertas (`ALERTA: wordpress bate com CVE-...`). Sem alvo, só lista e sai |
+| `--intel` | com alvo: roda o scan normal e, ao final, mostra **só as CVEs do catálogo KEV (CISA) que de fato bateram** no alvo — `VULNERAVEL (confirmado)` quando um template local da CVE exata disparou, `POSSIVEL` quando a tecnologia detectada bate com o produto da CVE mas o geas não tem teste pra confirmar. Sem alvo, lista o catálogo inteiro |
+| `--intel-all` | com `--intel` e alvo, também lista o catálogo KEV inteiro (não só o confirmado/possível) |
 | `--intel-file JSON` | usa um catálogo KEV local (para uso offline ou se o acesso à CISA estiver bloqueado) |
 | `--intel-days N` | janela do `--intel` em dias (padrão 365) |
 | `--no-anim` | não toca a animação do emblema (asas batendo e piscando) na abertura; ela só roda em terminal (TTY) |

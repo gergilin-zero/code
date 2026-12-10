@@ -1827,9 +1827,18 @@ def load_logo_frames(path=LOGO_FRAMES_FILE):
 
 
 def play_intro(delay=0.09):
-    """Toca a animacao do emblema no proprio lugar. So se stdout for TTY."""
+    """Toca a animacao do emblema no proprio lugar. So se stdout for TTY
+    e a largura do terminal comportar o quadro (senao o cursor-up desalinha
+    e a arte fica embaralhada)."""
     frames = load_logo_frames()
     if not frames or not sys.stdout.isatty():
+        return
+    width = max((len(row) for f in frames for row in f), default=0)
+    try:
+        cols = os.get_terminal_size().columns
+    except OSError:
+        cols = 80
+    if cols < width:
         return
     height = len(frames[0])
     first = True
@@ -2412,12 +2421,16 @@ def _kev_text(v):
                     ("vendorProject", "product", "vulnerabilityName", "shortDescription")).lower()
 
 
-def _kev_cover(v):
-    txt = _kev_text(v)
-    for key, tpl in INTEL_COVER.items():
-        if key in txt:
-            return "coberto: " + tpl
-    return "sem template ainda"
+def build_cve_template_map(templates):
+    return {t.cve: t for t in templates if t.cve}
+
+
+def _kev_cover(v, cve_templates=None):
+    cve_templates = cve_templates or {}
+    tpl = cve_templates.get(v.get("cveID"))
+    if tpl:
+        return "geas tem template: %s (testa e confirma)" % tpl.id
+    return "sem template (geas nao confirma esta)"
 
 
 def detect_tech(resp):
@@ -2425,7 +2438,7 @@ def detect_tech(resp):
     return [name for name, hints in TECH_HINTS.items() if any(h in hay for h in hints)]
 
 
-def intel_report(entries, days, probe=None, out=None):
+def intel_report(entries, days, templates=None, probe=None, sc=None, out=None, show_all=False):
     cutoff = datetime.date.today() - datetime.timedelta(days=days)
     recent = []
     for v in entries:
@@ -2437,30 +2450,50 @@ def intel_report(entries, days, probe=None, out=None):
     recent.sort(key=lambda v: v.get("dateAdded", ""), reverse=True)
     web = [v for v in recent if any(k in _kev_text(v) for k in WEB_KEYS)]
 
-    print(bold(cyan("[*] KEV: %d explorados nos ultimos %d dias, %d com cara de web"
-                    % (len(recent), days, len(web)))))
-    for v in web[:60]:
-        print("  %s  %s  %s" % (dim(v.get("dateAdded", "")), bold(v.get("cveID", "?")),
-                              "%s %s - %s" % (v.get("vendorProject", ""), v.get("product", ""),
-                                             v.get("vulnerabilityName", ""))))
-        print("      " + dim(_kev_cover(v)))
+    cve_templates = build_cve_template_map(templates or [])
+
+    if probe is None or show_all:
+        print(bold(cyan("[*] KEV: %d explorados nos ultimos %d dias, %d com cara de web"
+                        % (len(recent), days, len(web)))))
+        for v in web[:60]:
+            print("  %s  %s  %s" % (dim(v.get("dateAdded", "")), bold(v.get("cveID", "?")),
+                                  "%s %s - %s" % (v.get("vendorProject", ""), v.get("product", ""),
+                                                 v.get("vulnerabilityName", ""))))
+            print("      " + dim(_kev_cover(v, cve_templates)))
 
     matches = []
     if probe is not None:
         tech = detect_tech(probe)
+        confirmed_cves = {f.get("cve") for f in (sc.findings if sc else [])
+                          if f.get("cve")}
         print(bold("\n[*] Tecnologias detectadas no alvo: %s" % (", ".join(tech) or "nenhuma")))
-        for name in tech:
-            for v in recent:
-                if name in _kev_text(v):
-                    matches.append({"tecnologia": name, "cve": v.get("cveID"),
-                                    "acao": v.get("requiredAction", ""),
-                                    "prazo": v.get("dueDate", "")})
-                    print(red("  ALERTA: %s bate com %s (%s, prazo %s)"
-                              % (name, v.get("cveID"), v.get("vulnerabilityName", ""),
-                                 v.get("dueDate", "-"))))
-                    print("      " + dim("acao: " + _short(v.get("requiredAction", ""), 110)))
-        if not matches and tech:
-            print(dim("  nenhuma tecnologia detectada tem CVE recente no KEV"))
+        for v in web:
+            cve_id = v.get("cveID")
+            tpl = cve_templates.get(cve_id)
+            if tpl:
+                # ja existe um teste local pra essa CVE exata: so conta se ele
+                # de fato disparou neste scan (senao, foi testado e NAO e vulneravel)
+                if cve_id in confirmed_cves:
+                    matches.append({"cve": cve_id, "status": "CONFIRMADO"})
+                    print(red("  VULNERAVEL (confirmado): %s - %s"
+                              % (cve_id, v.get("vulnerabilityName", ""))))
+                    print("      " + dim("template: %s | prazo KEV: %s"
+                                         % (tpl.id, v.get("dueDate", "-"))))
+                continue
+            # sem template local: so sinaliza se o produto da CVE bate PALAVRA
+            # INTEIRA com a tecnologia detectada (evita "apache" casar com
+            # qualquer coisa generica no texto inteiro da CVE)
+            prod_txt = ("%s %s" % (v.get("vendorProject", ""), v.get("product", ""))).lower()
+            for name in tech:
+                if re.search(r"\b%s\b" % re.escape(name), prod_txt):
+                    matches.append({"cve": cve_id, "status": "POSSIVEL", "tecnologia": name})
+                    print(yellow("  POSSIVEL: %s bate com a tecnologia '%s' (%s), sem teste "
+                                "local pra confirmar" % (cve_id, name, v.get("vulnerabilityName", ""))))
+                    print("      " + dim("acao do KEV: " + _short(v.get("requiredAction", ""), 100)))
+                    break
+        if not matches:
+            print(dim("  nenhuma CVE do KEV confirmada ou provavel neste alvo"
+                      " (use --intel-all pra ver a lista completa e pesquisar na mao)"))
 
     if out:
         with open(out, "w", encoding="utf-8") as fh:
@@ -2514,6 +2547,8 @@ def main():
                     help="usa um catalogo KEV local em vez de baixar (para uso offline)")
     ap.add_argument("--intel-days", type=int, default=365,
                     help="janela do --intel em dias (padrao 365)")
+    ap.add_argument("--intel-all", action="store_true",
+                    help="com --intel e alvo, tambem lista o catalogo KEV inteiro (nao so o confirmado)")
     ap.add_argument("--no-native", action="store_true",
                     help="nao roda as checagens nativas (CSRF, JWT, auth, IDOR de caminho, etc.)")
     ap.add_argument("--test", action="store_true",
@@ -2582,10 +2617,6 @@ def main():
         print(dim("    cheque host/porta, use --insecure p/ TLS self-signed, ou --proxy."))
         sys.exit(1)
     print(green("[+] Alvo respondeu: HTTP %s (%d bytes)\n" % (probe.status, probe.length)))
-    if args.intel:
-        entries = load_kev(args.intel_file)
-        if entries is not None:
-            intel_report(entries, args.intel_days, probe=probe)
 
     sev_filter = [s.strip().lower() for s in args.severity.split(",")] if args.severity else None
     tag_filter = [s.strip().lower() for s in args.tags.split(",")] if args.tags else None
@@ -2629,6 +2660,11 @@ def main():
         sc.dirbrute()
         if not args.no_native:
             native_checks(sc)
+        if args.intel:
+            entries = load_kev(args.intel_file)
+            if entries is not None:
+                intel_report(entries, args.intel_days, templates=templates, probe=probe, sc=sc,
+                            show_all=args.intel_all)
         if args.test:
             sc.verify()
         sc.report(json_path=args.output, html_path=args.html)
