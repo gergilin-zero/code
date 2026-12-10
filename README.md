@@ -91,6 +91,23 @@ python3 geas.py http://alvo/ -T ./meus-templates \
 python3 geas.py x --list-templates
 ```
 
+## Checagens nativas (sem parâmetros)
+
+Rodam sempre, sobre o que o spider coleta. Achados heurísticos saem como **PROVÁVEL**; o que o geas reproduz de fato sai como **CONFIRMADO**.
+
+- **Controle de acesso:** bypass de 401/403 por normalização de caminho (`/admin/.`, `..;/`, `//admin`) e por cabeçalho (`X-Original-URL`, `X-Forwarded-For`).
+- **IDOR:** troca de id também em caminho (`/users/N`), comparando com um id inexistente para evitar catch-all.
+- **Autenticação e sessão:** JWT com segredo fraco (HS256 recalculado), JWT `alg=none` aceito (CONFIRMADO ao reproduzir), credencial padrão aceita em formulário de login, login em HTTP.
+- **CSRF:** formulário POST sem campo de token.
+- **XSS armazenado:** grava uma tag em formulários e procura a tag crua em outras páginas (CONFIRMADO).
+- **Dados sensíveis:** segredos em qualquer página visitada, não só em JS.
+- **Injeção NoSQL:** operador `[$ne]` nos parâmetros.
+- **Lógica de negócio e escalonamento:** valor negativo em preço/quantidade; parâmetro de papel (`role`, `isAdmin`) aceitando `admin`. Heurísticas.
+- **LLM:** em endpoints de chat (por nome de parâmetro ou caminho): prompt injection (CONFIRMADO quando o modelo obedece), vazamento de system prompt, segredo na resposta, saída com HTML cru. OWASP LLM09 (misinformation) não é automatizável.
+- **Subdomain takeover:** subdomínios do mesmo domínio citados nas páginas: sem registro DNS, ou página de provedor sem dono.
+
+A tabela completa de cobertura sai com `--top10`.
+
 ## SQLi: análise profunda + comando do sqlmap
 
 Quando há um ponto de injeção com suspeita de SQLi (ou com `--sqli`, em **todos** os pontos), o geas:
@@ -215,7 +232,8 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `--sqli` | analisa SQLi em todos os pontos de injeção (não só os flagados) e monta o comando do sqlmap |
 | `--html ARQ` | gera relatório HTML com achados, SQLi e comandos (botão copiar) |
 | `--report ARQ.md` | gera rascunho de relatório de bug em Markdown para cada achado **CONFIRMADO** (use com `--test`): título, severidade, local, evidência, verificação, correção sugerida e referências |
-| `--top10` | mostra as 10 classes de risco de 2026 (`assets/top10_2026.json`) e a cobertura do geas para cada uma, e sai |
+| `--top10` | mostra as 20 classes de risco de bug bounty (`assets/top10_2026.json`) e a cobertura real do geas (coberto / parcial / falta), e sai |
+| `--no-native` | não roda as checagens nativas (rodam por padrão, sem parâmetros) |
 | `--no-anim` | não toca a animação do emblema (asas batendo e piscando) na abertura; ela só roda em terminal (TTY) |
 | `--xss-only` | só spider + módulo XSS |
 | `--list-templates` | lista os templates e sai |

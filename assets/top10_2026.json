@@ -1,42 +1,148 @@
 {
-  "geral": "Top 10 classes de risco em aplicacoes web (2026) a partir de relatorios publicos. As fontes medem coisas diferentes (pentest, scanner, KEV, bounty); a ordem e aproximada e nao e um ranking oficial.",
+  "geral": "Lista de 20 classes do levantamento enviado (Cobalt, HackerOne, Bugcrowd, OWASP). Cobertura real do geas, sem exagero: 'coberto' = template ou checagem dedicada; 'parcial' = heuristica ou tecnica limitada; 'falta' = nao automatizado.",
   "fontes": [
-    "Edgescan 2026 (relatorio anual de vulnerabilidades; SQLi aparece como a mais comum entre as criticas)",
-    "Stingrai 2026 (analise de 768 achados em 40 pentests de web)",
-    "OWASP Top 10:2025 (broken access control em #1)",
-    "CISA KEV 2026 (cobertura de noticias: CMS e plugins, Drupal, Joomla, Magento, WebLogic, ColdFusion, Citrix)",
-    "Verizon DBIR 2026 (via DeepStrike: exploracao de vulnerabilidades como vetor inicial em 31%)"
+    "Levantamento de bug bounty 2025-2026 enviado pelo usuario (Cobalt, HackerOne, Bugcrowd, OWASP Top 10 e OWASP LLM Top 10)"
   ],
   "itens": [
-    {"rank": 1, "classe": "Autenticacao e sessao (JWT, cookies, reset de senha)",
-     "evidencia": "Stingrai 2026: 28,1% dos achados de pentest em web",
-     "cobertura": "falta", "modulo": "so flags de cookie (HttpOnly). Falta JWT (alg=none, segredo fraco, kid) e fluxo de reset"},
-    {"rank": 2, "classe": "Controle de acesso quebrado / IDOR",
-     "evidencia": "OWASP Top 10:2025 (#1); Stingrai 2026: 9,9% dos achados",
-     "cobertura": "parcial", "modulo": "IDOR heuristico por nome de parametro; --test troca o id. Falta bypass de 403 e BOLA em API"},
-    {"rank": 3, "classe": "Misconfiguracao e exposicao de informacao",
-     "evidencia": "Stingrai 2026: misconfiguracao 14,2% e exposicao de informacao 12,5%",
-     "cobertura": "coberto", "modulo": "exposures (.git, .env, svn, phpinfo, actuator, graphql), headers, CORS, host header"},
-    {"rank": 4, "classe": "SQL injection",
-     "evidencia": "Edgescan 2026: SQLi e a vulnerabilidade web critica mais comum desde 2022",
-     "cobertura": "coberto", "modulo": "analise profunda (erro, booleano, UNION, versao) e comando sqlmap. Sem extracao de dados"},
-    {"rank": 5, "classe": "CVEs exploradas ativamente em CMS e plugins",
-     "evidencia": "CISA KEV 2026 (via noticias): Drupal core, Joomla, Magento, WebLogic, ColdFusion, Citrix",
-     "cobertura": "parcial", "modulo": "so 4 templates de CVE. A lista KEV ainda nao gera templates automaticamente"},
-    {"rank": 6, "classe": "XSS e HTML injection",
-     "evidencia": "Classe historicamente no topo dos relatorios de bug bounty; nao confirmei o numero de 2026",
-     "cobertura": "coberto", "modulo": "reflexao com contexto, DOM (prompt -> innerHTML), templates de payload e --test"},
-    {"rank": 7, "classe": "Injecao no servidor (comando, SSTI)",
-     "evidencia": "Sem numero de 2026 confirmado; classe recorrente em CVEs de KEV",
-     "cobertura": "coberto", "modulo": "injecao de comando com confirmacao por id/uname; SSTI"},
-    {"rank": 8, "classe": "SSRF",
-     "evidencia": "Sem numero de 2026 confirmado",
-     "cobertura": "parcial", "modulo": "file:// e metadata por resposta. Falta OOB (callback) para SSRF cego"},
-    {"rank": 9, "classe": "Upload de arquivo e desserializacao",
-     "evidencia": "Sem numero de 2026 confirmado",
-     "cobertura": "falta", "modulo": "nada ainda. Falta detectar formulario de upload e checar bypass de extensao"},
-    {"rank": 10, "classe": "Path traversal / LFI",
-     "evidencia": "OWASP Top 10: controle de acesso e traversal; presente em KEV de 2026 (via noticias)",
-     "cobertura": "coberto", "modulo": "lfi unix/windows, wrappers php://, confirmacao com /etc/passwd"}
+    {
+      "rank": 1,
+      "classe": "Controle de acesso quebrado/ausente",
+      "cobertura": "parcial",
+      "evidencia": "Cobalt nº 1 (41,9%); HackerOne",
+      "modulo": "bypass 401/403 por normalizacao de caminho e por cabecalho (X-Original-URL, X-Forwarded-For). Sem teste de papel completo"
+    },
+    {
+      "rank": 2,
+      "classe": "IDOR",
+      "cobertura": "parcial",
+      "evidencia": "HackerOne; Bugcrowd nº 3",
+      "modulo": "id numerico em query e em caminho (/users/N), troca por vizinhos. Falta UUID e IDs dentro de JSON"
+    },
+    {
+      "rank": 3,
+      "classe": "XSS (refletido, armazenado, DOM)",
+      "cobertura": "parcial",
+      "evidencia": "Cobalt 21%; Bugcrowd nº 1 e nº 6",
+      "modulo": "refletido, DOM (source->sink) e armazenado (tag gravada e lida em outra pagina). Falta fluxo multi-passo"
+    },
+    {
+      "rank": 4,
+      "classe": "Injecao server-side (SQLi, comando, SSTI)",
+      "cobertura": "parcial",
+      "evidencia": "Cobalt 12,3%",
+      "modulo": "SQLi (erro, booleano, UNION, versao), NoSQL ($ne), comando, SSTI. Sem time-based em todos os DBMS nem OOB"
+    },
+    {
+      "rank": 5,
+      "classe": "Falhas de autenticacao e sessao",
+      "cobertura": "parcial",
+      "evidencia": "Cobalt 6,7%; Bugcrowd nº 5",
+      "modulo": "JWT (alg=none, segredo fraco), login com credencial padrao, login em http. Falta fixacao de sessao e reset de senha"
+    },
+    {
+      "rank": 6,
+      "classe": "Configuracao de seguranca incorreta",
+      "cobertura": "coberto",
+      "evidencia": "Cobalt 5,4%; HackerOne",
+      "modulo": "headers, CORS, metodos, host header, exposicoes (.git, .env, actuator, graphql, phpinfo)"
+    },
+    {
+      "rank": 7,
+      "classe": "Exposicao de dados sensiveis / segredos",
+      "cobertura": "parcial",
+      "evidencia": "Cobalt 3,8%; Bugcrowd nº 2",
+      "modulo": "segredos em paginas, JS e respostas de LLM; arquivos expostos. Nao varre todo tipo de dado sensivel"
+    },
+    {
+      "rank": 8,
+      "classe": "CSRF",
+      "cobertura": "parcial",
+      "evidencia": "Cobalt 2,0%",
+      "modulo": "formularios POST sem token anti-CSRF. Nao verifica SameSite nem a acao de fato"
+    },
+    {
+      "rank": 9,
+      "classe": "Falhas de logica de negocio",
+      "cobertura": "parcial",
+      "evidencia": "Cobalt 1,6%",
+      "modulo": "heuristica: valor negativo aceito em preco/quantidade/total. O resto nao se automatiza"
+    },
+    {
+      "rank": 10,
+      "classe": "Escalonamento de privilegio",
+      "cobertura": "parcial",
+      "evidencia": "Cobalt 1,0%",
+      "modulo": "heuristica: parametro de papel (role, isAdmin...) aceita 'admin'. Sem fluxo de login por papel"
+    },
+    {
+      "rank": 11,
+      "classe": "Prompt injection (LLM01)",
+      "cobertura": "parcial",
+      "evidencia": "HackerOne (maior volume em IA)",
+      "modulo": "endpoints de chat detectados por nome/caminho; marcador obedecido = CONFIRMADO"
+    },
+    {
+      "rank": 12,
+      "classe": "Vazamento de informacao sensivel via LLM (LLM02)",
+      "cobertura": "parcial",
+      "evidencia": "HackerOne",
+      "modulo": "segredos na resposta do chat"
+    },
+    {
+      "rank": 13,
+      "classe": "Vazamento de system prompt (LLM07)",
+      "cobertura": "parcial",
+      "evidencia": "HackerOne: +557%",
+      "modulo": "termos de system prompt na resposta do chat (heuristica)"
+    },
+    {
+      "rank": 14,
+      "classe": "Tratamento inadequado de saida do LLM (LLM05)",
+      "cobertura": "parcial",
+      "evidencia": "HackerOne: +264%",
+      "modulo": "HTML cru na resposta do chat (pode ser XSS refletido)"
+    },
+    {
+      "rank": 15,
+      "classe": "Misinformation (LLM09)",
+      "cobertura": "falta",
+      "evidencia": "HackerOne: +455%",
+      "modulo": "nao verificavel por scanner: exige checar veracidade do conteudo"
+    },
+    {
+      "rank": 16,
+      "classe": "Ausencia de headers de seguranca",
+      "cobertura": "coberto",
+      "evidencia": "Bugcrowd nº 4",
+      "modulo": "X-Frame-Options, CSP, HSTS, nosniff, cookies"
+    },
+    {
+      "rank": 17,
+      "classe": "Content spoofing",
+      "cobertura": "coberto",
+      "evidencia": "Bugcrowd nº 7",
+      "modulo": "HTML/texto refletido via template de html-injection"
+    },
+    {
+      "rank": 18,
+      "classe": "Open redirect",
+      "cobertura": "coberto",
+      "evidencia": "Bugcrowd nº 8",
+      "modulo": "template de fuzz de redirecionamento"
+    },
+    {
+      "rank": 19,
+      "classe": "Listagem de diretorio habilitada",
+      "cobertura": "coberto",
+      "evidencia": "Bugcrowd nº 9",
+      "modulo": "template dir-listing e forca bruta de diretorios"
+    },
+    {
+      "rank": 20,
+      "classe": "DNS mal configurado (subdomain takeover)",
+      "cobertura": "parcial",
+      "evidencia": "Bugcrowd nº 10",
+      "modulo": "subdominios citados: NXDOMAIN e fingerprints de provedor sem dono. Nao consulta CNAME"
+    }
   ]
 }
