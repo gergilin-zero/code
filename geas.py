@@ -601,9 +601,13 @@ def _dbms_from_error(text):
     return None
 
 
-def scan_text_for_dom_and_secrets(where, text):
-    """Retorna (dom_findings, secret_findings) para um trecho de codigo/HTML."""
-    dom, secrets = [], []
+def scan_text_for_dom_and_secrets(where, text, is_code=False):
+    """Retorna (dom_findings, secret_findings, route_hints, sast_findings)
+    pra um trecho de JS/HTML ja baixado durante o crawl normal -- sem
+    nenhuma requisicao extra ao alvo (o navegador ja baixaria esse JS).
+    is_code=True (JS/script inline) tambem roda os padroes de codigo
+    inseguro (SAST leve) do modulo --source."""
+    dom, secrets, routes, sast = [], [], [], []
     has_source = DOM_SOURCES.search(text)
     if has_source:
         for name, rx in DOM_SINKS:
@@ -612,11 +616,21 @@ def scan_text_for_dom_and_secrets(where, text):
                 i = m.start()
                 snippet = text[max(0, i - 20):i + 50].replace("\n", " ")
                 dom.append((name, has_source.group(0), snippet.strip()))
-    for name, rx in SECRET_PATTERNS:
+    for name, rx in SOURCE_SECRET_PATTERNS:
         m = rx.search(text)
         if m:
             secrets.append((name, m.group(0)[:40]))
-    return dom, secrets
+    for m in ROUTE_HINT_RE.finditer(text):
+        routes.append(m.group(1))
+    if is_code:
+        for exts, rules in SAST_RULES.items():
+            if ".js" not in exts:
+                continue
+            for name, severity, cwe, rx in rules:
+                m = rx.search(text)
+                if m:
+                    sast.append((name, severity, cwe, _short(m.group(0), 80)))
+    return dom, secrets, routes, sast
 
 
 # ----------------------------------------------------------------------------
@@ -935,8 +949,9 @@ class Scanner:
                     self._print_hit(f)
 
     # ---- DOM XSS + segredos em JS ----
-    def _dom_secret_record(self, where, text):
-        dom, secrets = scan_text_for_dom_and_secrets(where, text)
+    def _dom_secret_record(self, where, text, is_code=True):
+        dom, secrets, routes, sast = scan_text_for_dom_and_secrets(where, text, is_code=is_code)
+        loc = where.replace("inline:", "")
         for name, source, snippet in dom:
             k = ("dom", where, name)
             if k in self._dom_seen:
@@ -950,7 +965,7 @@ class Scanner:
                 ftype = "xss-dom"
             self.add_finding(template="dom-xss-sink", name=fname,
                              severity="medium", type=ftype, cve=None, reference=[],
-                             matched_at=where.replace("inline:", ""),
+                             matched_at=loc,
                              evidence="sink %s <- source %s  |  %s" % (name, source, _short(snippet, 90)),
                              tags=["xss", "dom", "html-injection"])
         for name, val in secrets:
@@ -959,9 +974,26 @@ class Scanner:
                 continue
             self._dom_seen.add(k)
             self.add_finding(template="secret-in-js", name="Segredo/credencial exposto em JS",
-                             severity="high", type="secret-leak", cve=None, reference=[],
-                             matched_at=where.replace("inline:", ""),
+                             severity="high", type="secret-leak", cve=None, reference=["CWE-798"],
+                             matched_at=loc,
                              evidence="%s: %s" % (name, val), tags=["secret", "info-leak"])
+        for route in routes:
+            k = ("route", loc, route.lower())
+            if k in self._dom_seen:
+                continue
+            self._dom_seen.add(k)
+            self.add_finding(template="route-hint-live", name="Rota/caminho suspeito citado no codigo do site",
+                             severity="low", type="route-hint", cve=None, reference=["CWE-200"],
+                             matched_at=loc, evidence="rota citada no codigo-fonte (JS/HTML): %s" % route,
+                             tags=["recon", "route-hint", "source"])
+        for name, severity, cwe, snippet in sast:
+            k = ("sast-live", loc, name)
+            if k in self._dom_seen:
+                continue
+            self._dom_seen.add(k)
+            self.add_finding(template="insecure-code-live", name=name, severity=severity,
+                             type="insecure-code", cve=None, reference=[cwe],
+                             matched_at=loc, evidence=snippet, tags=["source", "sast"])
 
     def run_js_dom_scan(self):
         if not self.js_urls:
@@ -2136,7 +2168,7 @@ def chk_csrf(sc):
 
 def chk_secrets_pages(sc):
     for url, body in list(sc.page_bodies.items()):
-        _, secrets = scan_text_for_dom_and_secrets(url, body)
+        _, secrets, routes, _ = scan_text_for_dom_and_secrets(url, body, is_code=False)
         for name, val in secrets:
             k = ("secret-page", url, name, val)
             if k in sc._dom_seen:
@@ -2145,6 +2177,14 @@ def chk_secrets_pages(sc):
             _nf(sc, "secret-in-page", "Segredo no corpo da pagina: %s" % name, "high",
                 "secret-leak", url, "%s: %s" % (name, val), ["secret", "info-leak"],
                 ref=["CWE-200", "CWE-798"])
+        for route in routes:
+            k = ("route-page", url, route.lower())
+            if k in sc._dom_seen:
+                continue
+            sc._dom_seen.add(k)
+            _nf(sc, "route-hint-page", "Rota/caminho suspeito citado no HTML da pagina", "low",
+                "route-hint", url, "rota citada no codigo-fonte: %s" % route,
+                ["recon", "route-hint", "source"], ref=["CWE-200"])
 
 
 def chk_stored_xss(sc):
@@ -2413,7 +2453,7 @@ def chk_llm(sc):
                 "llm-disclosure", ip["base"], "trecho: " + _short(m.group(0), 80),
                 ["llm", "disclosure"], ref=["OWASP LLM07"], param=ip["param"],
                 verification=("PROVAVEL", "termo de system prompt na resposta; confirme o texto"))
-        _, sec = scan_text_for_dom_and_secrets(ip["base"], body)
+        _, sec, _, _ = scan_text_for_dom_and_secrets(ip["base"], body)
         for name, val in sec:
             _nf(sc, "llm-disclosure", "Segredo na resposta do LLM: %s" % name, "high",
                 "llm-disclosure", ip["base"], "%s: %s" % (name, val), ["llm", "disclosure"],

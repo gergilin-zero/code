@@ -185,6 +185,16 @@ python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json --tes
   -H "Authorization: Bearer SEU_TOKEN_AQUI"
 ```
 
+## Código-fonte exposto no próprio site (JS/HTML, sem requisição extra)
+
+`geas.py http://alvo/` (o scan normal, sem nenhuma flag especial) já baixa o JS externo e os scripts inline durante o spider — é o mesmo JS que o navegador de qualquer visitante baixaria, nada de extração ativa (sem `.git`, sem backup, sem LFI). Em cima desse JS/HTML já baixado, o geas roda:
+
+- os mesmos **padrões de código inseguro (SAST leve)** do `--source` (`eval`, `innerHTML`/`document.write`, `child_process.exec`, CORS `*`, etc.) — achado tipo `insecure-code`;
+- **segredos hardcoded** no JS/HTML (chave de API, senha, connection string) — achado tipo `secret-leak` (isso já existia, mas agora cobre também connection string e senha, não só chave de API/JWT);
+- **rotas/caminhos suspeitos citados no JS** (ex: um `fetch('/api/internal/admin/debug')` que não tem link nenhum na página) — achado tipo `route-hint`, severidade baixa, é uma pista pra investigar na mão (dirbrute, `--full`) se está acessível.
+
+Isso aparece no relatório normal, sem precisar de flag nenhuma — é só o que já roda em `run_js_dom_scan`/`chk_secrets_pages` ampliado. **Não é a mesma coisa que `--source`**: aqui só vê o que o servidor manda pro navegador (JS/HTML público); `--source` é pra quando você tem o código-fonte *do lado do servidor* (Python/PHP/Java/...) em mãos.
+
 ## Análise estática de código-fonte (`--source`, passiva)
 
 Tudo que foi descrito até aqui é *ativo*: manda requisição pro alvo. Pra quando você tem o código-fonte à mão (repositório do programa de bug bounty, zip de CTF, código baixado) e quer achar vulnerabilidade **sem gerar nenhum tráfego a mais contra o alvo** — evitando WAF/rate-limit/bloqueio de IP —, use `--source`:
