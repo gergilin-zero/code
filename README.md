@@ -91,6 +91,21 @@ python3 geas.py http://alvo/ -T ./meus-templates \
 python3 geas.py x --list-templates
 ```
 
+## Broken Authentication: reset de senha via OTP fraco (CWE-307/CWE-640)
+
+Quando brute-forçar a senha direto não dá resultado, a sala/o programa de bounty pode ter um fluxo de **reset de senha por OTP** com código curto (4-6 dígitos) e sem limite de tentativas — aí o espaço de busca é muito menor que o de senha. O geas faz o fluxo inteiro:
+
+```bash
+python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json \
+  --brute-otp email_alvo@dominio.com --otp-digits 4
+```
+
+1. Acha os endpoints de "enviar OTP" e "confirmar reset" na spec (por tag/caminho `.../resets`, `.../otps`) e resolve os nomes dos campos do JSON.
+2. Dispara o envio do OTP pro e-mail informado.
+3. Adivinha o código (todas as combinações de `--otp-digits` dígitos; 4 dígitos = 10.000 tentativas, 6 dígitos = 1 milhão — ajuste conforme o alvo).
+4. Ao achar, confirma o reset com a senha definida em `--new-password` (padrão `Geas!Reset123`).
+5. Loga de verdade com essa senha nova e busca os endpoints `current-user`, mostrando o que foi exposto (igual ao `--brute-login`).
+
 ## Impacto real de um BOLA confirmado (flag em CTF, PII em bug bounty)
 
 Quando `--test` confirma um BOLA, não basta provar que o id vizinho responde: o que importa (sobretudo em bug bounty) é **o que foi exposto**. Então o geas varre uma faixa maior de ids (1 a 30) e procura:
