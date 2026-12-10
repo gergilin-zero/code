@@ -623,6 +623,7 @@ class Scanner:
         self.js_urls = set()     # arquivos .js externos p/ analise DOM/segredos
         self._dom_seen = set()
         self.sqli_results = []
+        self._auth_gated = set() # bases que responderam 401/403 (sem token) -- evita ruido
         self.page_bodies = {}    # url -> html (checagens nativas: segredos, XSS armazenado)
         self.jwts = {}           # token -> (url, nome do cookie ou None)
         self.ext_hosts = set()   # subdominios do mesmo dominio citados nas paginas
@@ -954,6 +955,14 @@ class Scanner:
                 if k in seen:
                     continue
                 seen.add(k)
+                r = self._send_inj(ip, val or "1")
+                if r is None or r.error:
+                    continue
+                if r.status in (401, 403):
+                    self._auth_gated.add(ip["base"])
+                    continue
+                if r.status not in (200, 201) or r.length == 0:
+                    continue  # 404/redirect etc: endpoint nao responde, candidato falso
                 at = self._inj_url(ip, val or "1")
                 self.add_finding(
                     template="idor-candidate", name="Possivel IDOR (referencia direta a objeto)",
@@ -966,6 +975,10 @@ class Scanner:
             print(bold(blue("[*] Candidatos a IDOR (%d)" % len(new))))
             for f in new:
                 self._print_hit(f)
+        if self._auth_gated:
+            print(dim("    [.] %d endpoint(s) exigem autenticacao (HTTP 401/403); sem token, "
+                      "IDOR nao foi testado neles. Use -H 'Authorization: Bearer <token>'."
+                      % len(self._auth_gated)))
 
     # ---- descoberta de parametros escondidos (param mining, estilo Arjun) ----
     def run_param_mining(self):
@@ -1189,6 +1202,10 @@ class Scanner:
         if base is None or base.error:
             res["notes"].append("sem resposta na base")
             return res
+        if base.status in (401, 403):
+            res["auth_required"] = base.status
+            self._auth_gated.add(ip["base"])
+            return res
 
         # 1) error-based
         er, et = req(orig + "'")
@@ -1296,6 +1313,10 @@ class Scanner:
         if r.get("error"):
             print("  " + red("[!] SQLi %s: %s" % (r.get("param"), r["error"])))
             return
+        if r.get("auth_required"):
+            print("  " + dim("[SQLi] param %s: requer autenticacao (HTTP %s), nao testado sem token"
+                             % (r.get("param"), r["auth_required"])))
+            return
         tech = "".join(t for t in "BEUT" if t in r["techniques"])
         col = green if tech else dim
         print("  %s param %s (%s)  tecnicas: %s  dbms: %s  colunas: %s" % (
@@ -1307,9 +1328,12 @@ class Scanner:
             return
         label = {"E": "erro", "B": "booleano", "U": "UNION", "T": "tempo"}
         self._section("SQLi  (analise profunda + comando sqlmap)")
+        gated = sum(1 for r in self.sqli_results if r.get("auth_required"))
         for r in self.sqli_results:
             if r.get("error"):
                 print("  " + red("erro: %s" % r["error"]))
+                continue
+            if r.get("auth_required"):
                 continue
             techs = [label[t] for t in "EBUT" if t in r["techniques"]]
             print("\n  " + bold(r["param"]) + dim("  (%s, contexto %s)" % (r["method"], r["context"])))
@@ -1326,6 +1350,9 @@ class Scanner:
             print("       " + cyan(r["sqlmap"]))
             print("     " + bold("sqlmap (dump):") + " " + cyan(r["sqlmap_dump"]) +
                   dim("   # depois: -D <banco> -T <tabela> --dump"))
+        if gated:
+            print(dim("\n  %d ponto(s) exigem autenticacao (HTTP 401/403); sem token, SQLi "
+                      "nao foi testado neles. Use -H 'Authorization: Bearer <token>'." % gated))
 
     # ---- fase --test: confirmar/explorar os achados ----
 
@@ -1691,6 +1718,11 @@ class Scanner:
                 print("   %s %s %s" % (conf, bold(f.get("cve") or f["type"]),
                                        dim(_short(f["matched_at"], 60))))
         tips = []
+        if self._auth_gated:
+            tips.append(red("%d endpoint(s) exigem autenticacao (HTTP 401/403); sem token, "
+                            "SQLi/IDOR nao foram testados neles" % len(self._auth_gated)) +
+                        " -- use " + bold("-H \"Authorization: Bearer <token>\"") +
+                        " ou " + bold("--cookie"))
         if not any(f.get("verification") for f in self.findings) and self.findings:
             tips.append("rode com " + bold("--test") + " p/ confirmar e explorar cada achado")
         tips.append("filtre com " + bold("--tags") + "/" + bold("--severity") +
@@ -1820,9 +1852,6 @@ def parse_headers(items):
 
 LOGO_FRAMES_FILE = os.path.join(SCRIPT_DIR, "assets", "logo_frames.txt")
 # ordem: asas batendo 4x e depois piscar (frame 4 = fraco) e volta
-INTRO_SEQUENCE = [0, 1, 2, 3, 0, 1, 2, 3, 0, 4, 0]
-
-
 def load_logo_frames(path=LOGO_FRAMES_FILE):
     frames, cur = [], None
     try:
@@ -1840,35 +1869,15 @@ def load_logo_frames(path=LOGO_FRAMES_FILE):
 
 
 def play_intro(delay=0.09):
-    """Toca a animacao do emblema no proprio lugar. So se stdout for TTY
-    e a largura do terminal comportar o quadro (senao o cursor-up desalinha
-    e a arte fica embaralhada)."""
+    """Mostra o emblema em vermelho, estatico (sem bater asas): so o 1o
+    quadro, impresso uma vez. Sem cursor-up, nunca embaralha em terminal
+    estreito."""
     frames = load_logo_frames()
-    if not frames or not sys.stdout.isatty():
+    if not frames:
         return
-    width = max((len(row) for f in frames for row in f), default=0)
-    try:
-        cols = os.get_terminal_size().columns
-    except OSError:
-        cols = 80
-    if cols < width:
-        return
-    height = len(frames[0])
-    first = True
-    try:
-        for idx in INTRO_SEQUENCE:
-            if idx >= len(frames):
-                continue
-            if not first:
-                sys.stdout.write("\033[%dF" % height)  # volta ao inicio do quadro
-            first = False
-            for row in frames[idx]:
-                sys.stdout.write("\033[2K" + red(bold(row)) + "\n")
-            sys.stdout.flush()
-            time.sleep(delay)
-    except KeyboardInterrupt:
-        pass
-    sys.stdout.write("\n")
+    for row in frames[0]:
+        print(red(bold(row)))
+    print()
 
 
 # ----------------------------------------------------------------------------

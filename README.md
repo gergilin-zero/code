@@ -91,6 +91,20 @@ python3 geas.py http://alvo/ -T ./meus-templates \
 python3 geas.py x --list-templates
 ```
 
+## Endpoints que exigem autenticacao (401/403)
+
+Quando a API exige token (Bearer JWT, cookie de sessao) em quase tudo, testar sem credencial faz todo endpoint responder a mesma pagina de erro -- e isso gerava ruido (candidatos de IDOR e SQLi falsos). O geas agora detecta a resposta 401/403 na base e:
+
+- **não gera** candidato de IDOR nem roda a bateria de SQLi nesse ponto;
+- mostra **uma linha resumida** dizendo quantos endpoints estão protegidos e sugere `-H "Authorization: Bearer <token>"` ou `--cookie`.
+
+Pra testar de verdade uma API autenticada, passe o token:
+
+```bash
+python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json --test --sqli \
+  -H "Authorization: Bearer SEU_TOKEN_AQUI"
+```
+
 ## OpenAPI / Swagger (APIs REST)
 
 Para APIs documentadas com Swagger/OpenAPI (comum em .NET, Spring, FastAPI etc.), o crawler de HTML não enxerga nada — não tem `<a href>` pra seguir. O `--openapi` resolve isso:
