@@ -528,6 +528,38 @@ SECRET_PATTERNS = [
 # flag de CTF (HTB{...}, FLAG{...}, flag{...}): token curto + chaves com conteudo
 FLAG_RE = re.compile(r"\b[A-Za-z]{2,10}\{[A-Za-z0-9_\-!@#$%^&*.:;,/\\]{6,120}\}")
 
+# dado sensivel real (uso em bug bounty, nao so CTF): PII, cartao, documento,
+# segredo/chave -- usado quando um BOLA e confirmado, pra mostrar o IMPACTO
+# de verdade (o que foi exposto), nao so provar que o bug existe
+PII_PATTERNS = [
+    ("email", re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")),
+    ("cartao de credito", re.compile(r"\b(?:\d[ \-]?){13,19}\b")),
+    ("CPF", re.compile(r"\b\d{3}\.\d{3}\.\d{3}-\d{2}\b")),
+    ("CNPJ", re.compile(r"\b\d{2}\.\d{3}\.\d{3}/\d{4}-\d{2}\b")),
+    ("SSN (EUA)", re.compile(r"\b\d{3}-\d{2}-\d{4}\b")),
+    ("IBAN", re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{10,30}\b")),
+    ("telefone", re.compile(r"\+\d{1,3}[ \-]?\(?\d{2,4}\)?[ \-]?\d{3,5}[ \-]?\d{4}\b|"
+                           r"\(\d{2,4}\)[ \-]?\d{3,5}[ \-]?\d{4}\b")),
+]
+
+
+def _scan_sensitive(text):
+    """Procura PII/segredo/chave num corpo de resposta. Usado nos vizinhos
+    de um BOLA confirmado pra mostrar o dado real exposto (nao so a flag)."""
+    out = []
+    for label, rx in SECRET_PATTERNS:
+        m = rx.search(text)
+        if m:
+            out.append("%s: %s" % (label, _short(m.group(0), 60)))
+    for label, rx in PII_PATTERNS:
+        m = rx.search(text)
+        if m:
+            val = m.group(0)
+            if label == "cartao de credito" and len(re.sub(r"\D", "", val)) not in (13, 14, 15, 16, 19):
+                continue
+            out.append("%s: %s" % (label, val))
+    return out
+
 # nomes comuns de parametro GET p/ descoberta (param mining, estilo Arjun)
 PARAM_WORDLIST = [
     "id", "page", "p", "file", "path", "dir", "folder", "doc", "document", "item",
@@ -1594,21 +1626,30 @@ class Scanner:
                 if r.status == 200 and r.length:
                     diff = r.text != base.text
                     variants.append("%s:HTTP200 %dB %s" % (nid, r.length, "(conteudo diferente)" if diff else "(igual)"))
+        sensitive = list(_scan_sensitive(base.text))
         confirmado = any("diferente" in v for v in variants)
         if confirmado:
-            # vulnerabilidade confirmada: vale varrer uma faixa maior so procurando flag
-            # (a amostra de vizinhos acima e so pra provar a falha, nao pra achar o dado certo)
+            # confirmado: vale varrer uma faixa maior procurando flag (CTF) e dado
+            # sensivel real (PII/segredo -- o que importa em bug bounty); a amostra
+            # de vizinhos acima e so pra provar a falha, nao pra achar o dado certo
             tried = {str(int(orig) + d) for d in (-1, 1, 2, 3, 5, 10, 19)} | {orig}
             for nid in [str(n) for n in range(1, 31) if str(n) not in tried]:
                 r = self._send_inj(ip, nid)
                 if r and not r.error and r.text:
                     flags += FLAG_RE.findall(r.text)
+                    sensitive += _scan_sensitive(r.text)
         flags = sorted(set(flags))
-        flag_note = ("\n        " + green(bold("FLAG encontrada: " + ", ".join(flags)))) if flags else ""
+        sensitive = sorted(set(sensitive))
+        notes = []
+        if flags:
+            notes.append(green(bold("FLAG encontrada: " + ", ".join(flags))))
+        if sensitive:
+            notes.append(red(bold("dado sensivel exposto: " + "; ".join(sensitive[:6]))))
+        extra = ("\n        " + "\n        ".join(notes)) if notes else ""
         if confirmado:
             return "CONFIRMADO", ("ids vizinhos retornam objetos distintos (provavel IDOR):\n        "
-                                  + "\n        ".join(variants) + flag_note
-                                  + ("" if flags else dim("\n        (varredura 1-30 nao achou flag; "
+                                  + "\n        ".join(variants) + extra
+                                  + ("" if notes else dim("\n        (varredura 1-30 nao achou flag/dado sensivel; "
                                                           "tente mais ids na mao)")))
         if variants:
             return "PROVAVEL", "ids vizinhos acessiveis:\n        " + "\n        ".join(variants) + flag_note

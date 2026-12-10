@@ -91,9 +91,14 @@ python3 geas.py http://alvo/ -T ./meus-templates \
 python3 geas.py x --list-templates
 ```
 
-## Deteccao de flag em BOLA confirmado
+## Impacto real de um BOLA confirmado (flag em CTF, PII em bug bounty)
 
-Quando `--test` confirma um BOLA (objetos diferentes por id vizinho), o geas varre uma faixa maior de ids (1 a 30) **so procurando por uma flag** (padrão `ALGO{conteudo}`, como `HTB{...}`) e mostra ela direto no resultado: `FLAG encontrada: HTB{...}`. Se não achar, avisa pra tentar mais ids na mão — confirmar a falha e achar o dado certo são coisas diferentes; a amostra usada pra confirmar é pequena de propósito.
+Quando `--test` confirma um BOLA, não basta provar que o id vizinho responde: o que importa (sobretudo em bug bounty) é **o que foi exposto**. Então o geas varre uma faixa maior de ids (1 a 30) e procura:
+
+- **flag de CTF** (padrão `ALGO{conteudo}`, como `HTB{...}`) — para laboratórios como HTB Academy;
+- **dado sensível real** — email, cartão de crédito, CPF/CNPJ, SSN, IBAN, chave de API, JWT, chave privada — que é o que de fato caracteriza impacto num programa de bug bounty.
+
+Aparece direto no resultado: `FLAG encontrada: HTB{...}` ou `dado sensivel exposto: email: x@y.com; cartao de credito: ...`. Se não achar nada na faixa testada, avisa pra tentar mais ids na mão — confirmar o bug e achar o dado mais sensível são coisas diferentes.
 
 ## Endpoints que exigem autenticacao (401/403)
 
