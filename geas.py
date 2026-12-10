@@ -2606,6 +2606,343 @@ def intel_report(entries, days, templates=None, probe=None, sc=None, out=None, s
 
 
 # ----------------------------------------------------------------------------
+# --source: analise estatica de codigo-fonte local. 100% passiva -- nunca
+# faz uma unica requisicao ao alvo, so le arquivos no disco (e, pro SCA,
+# fala com o OSV.dev, um servico terceiro, nunca com o alvo). Seguro de
+# rodar num programa de bug bounty onde brute-force/fuzzing pode levar a
+# bloqueio de IP. Cobre: segredos hardcoded, padroes de codigo inseguro
+# (SAST leve) por linguagem, rotas/caminhos suspeitos citados no codigo, e
+# versao de dependencias cruzada com vulnerabilidades conhecidas (SCA).
+# ----------------------------------------------------------------------------
+
+SOURCE_SKIP_DIRS = {"node_modules", "vendor", "venv", ".venv", "dist",
+                    "build", "__pycache__", ".tox", "target", ".idea",
+                    ".vscode", ".next", ".nuxt", "bower_components", "coverage"}
+
+SOURCE_EXTS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue",
+               ".py", ".php", ".phtml", ".java", ".go", ".rb", ".rs", ".cs",
+               ".html", ".htm", ".yml", ".yaml", ".sql", ".sh",
+               ".cfg", ".ini", ".conf", ".properties", ".toml"}
+
+MAX_SOURCE_FILE_BYTES = 2 * 1024 * 1024
+
+# segredos hardcoded no codigo -- reaproveita o SECRET_PATTERNS generico (ja
+# usado em respostas HTTP) e acrescenta padroes especificos de codigo-fonte
+SOURCE_SECRET_PATTERNS = SECRET_PATTERNS + [
+    ("Connection string com credencial", re.compile(
+        r"(?i)\b(?:mysql|postgres(?:ql)?|mongodb(?:\+srv)?|redis|amqp)://[^:\s'\"]+:[^@\s'\"]+@[^\s'\"]+")),
+    ("Senha hardcoded", re.compile(
+        r"(?i)\b(?:db_)?pass(?:word)?\s*[:=]\s*['\"][^'\"\n]{4,}['\"]")),
+    ("Secret/chave hardcoded", re.compile(
+        r"(?i)\b(?:secret|private_key|client_secret)\s*[:=]\s*['\"][^'\"\n]{8,}['\"]")),
+]
+
+# padroes de codigo inseguro por extensao (SAST leve): (nome, severidade, CWE, regex)
+SAST_RULES = {
+    (".py",): [
+        ("eval()/exec() com entrada dinamica", "high", "CWE-95", re.compile(r"\b(?:eval|exec)\s*\(")),
+        ("comando de SO via os.system/subprocess shell=True", "high", "CWE-78",
+         re.compile(r"\bos\.system\s*\(|subprocess\.\w+\([^)]*shell\s*=\s*True")),
+        ("deserializacao insegura (pickle)", "high", "CWE-502", re.compile(r"\bpickle\.loads?\s*\(")),
+        ("yaml.load sem Loader seguro", "medium", "CWE-502",
+         re.compile(r"\byaml\.load\s*\((?![^)]*Loader)")),
+        ("SQL montada por formatacao/concatenacao de string", "high", "CWE-89",
+         re.compile(r"(?i)\.execute\s*\(\s*(?:f['\"]|['\"][^'\"]*%s[^'\"]*['\"]\s*%|['\"][^'\"]*\{[^'\"]*\}[^'\"]*['\"]\s*\.format)")),
+        ("modo debug habilitado", "low", "CWE-489", re.compile(r"\bDEBUG\s*=\s*True\b")),
+    ],
+    (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".vue"): [
+        ("eval()/new Function() com entrada dinamica", "high", "CWE-95",
+         re.compile(r"\beval\s*\(|new\s+Function\s*\(")),
+        ("innerHTML/document.write (sink de XSS)", "medium", "CWE-79",
+         re.compile(r"\.innerHTML\s*=|document\.write\s*\(")),
+        ("child_process.exec com entrada dinamica", "high", "CWE-78",
+         re.compile(r"child_process\.(?:exec|execSync)\s*\([^)]*[`+]")),
+        ("CORS liberado pra qualquer origem", "medium", "CWE-942",
+         re.compile(r"Access-Control-Allow-Origin['\"]?\s*[,:]\s*['\"]\*")),
+    ],
+    (".php", ".phtml"): [
+        ("eval() com entrada dinamica", "high", "CWE-95", re.compile(r"\beval\s*\(")),
+        ("execucao de comando do SO", "high", "CWE-78",
+         re.compile(r"\b(?:system|exec|shell_exec|passthru|popen)\s*\(")),
+        ("deserializacao insegura (unserialize)", "high", "CWE-502", re.compile(r"\bunserialize\s*\(")),
+        ("include/require com caminho dinamico (LFI/RFI)", "high", "CWE-98",
+         re.compile(r"\b(?:include|require)(?:_once)?\s*\(\s*\$")),
+        ("extract() de entrada do usuario", "high", "CWE-94",
+         re.compile(r"\bextract\s*\(\s*\$_(?:GET|POST|REQUEST|COOKIE)\b")),
+        ("SQL montada com entrada do usuario direto", "high", "CWE-89",
+         re.compile(r"(?i)\$_(?:GET|POST|REQUEST)\[[^\]]+\].{0,40}(?:SELECT|INSERT|UPDATE|DELETE)\b|"
+                    r"(?:SELECT|INSERT|UPDATE|DELETE)\b.{0,40}\$_(?:GET|POST|REQUEST)\[")),
+    ],
+    (".java",): [
+        ("execucao de comando do SO (Runtime.exec)", "high", "CWE-78",
+         re.compile(r"Runtime\.getRuntime\(\)\.exec\s*\(")),
+        ("deserializacao Java insegura", "high", "CWE-502", re.compile(r"\bObjectInputStream\b")),
+        ("SQL montada por concatenacao de string", "high", "CWE-89",
+         re.compile(r"(?i)(?:Statement|createStatement)\b.*(?:\+\s*\w+\s*\+)")),
+    ],
+    (".go",): [
+        ("exec.Command com entrada dinamica", "high", "CWE-78", re.compile(r"exec\.Command\s*\(")),
+        ("SQL montada com fmt.Sprintf", "high", "CWE-89",
+         re.compile(r"fmt\.Sprintf\([^)]*(?:SELECT|INSERT|UPDATE|DELETE)")),
+    ],
+    (".rb",): [
+        ("eval()/system()/backtick com entrada dinamica", "high", "CWE-78",
+         re.compile(r"\beval\s*\(|\bsystem\s*\(|`[^`]*#\{")),
+    ],
+}
+
+# caminhos/rotas interessantes citados no codigo-fonte -- nao necessariamente
+# expostos de fato, mas valem reconhecimento manual/dirbrute direcionado
+ROUTE_HINT_RE = re.compile(
+    r"""['"](/(?:[\w\-]+/)*(?:admin|debug|internal|backup|staging|hidden|secret|"""
+    r"""private|console|actuator|swagger|graphql|phpinfo|\.git|\.env|"""
+    r"""config(?:\.\w+)?|dump\.sql|backup\.\w+|\.well-known|management|"""
+    r"""metrics|status|healthz|_profiler)[\w\-./]*)['"]""", re.IGNORECASE)
+
+MANIFEST_ECOSYSTEM = {"package.json": "npm", "composer.json": "Packagist",
+                      "requirements.txt": "PyPI", "go.mod": "Go", "pom.xml": "Maven"}
+
+
+def _iter_source_files(root):
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SOURCE_SKIP_DIRS and not d.startswith(".git")]
+        for fn in filenames:
+            full = os.path.join(dirpath, fn)
+            ext = os.path.splitext(fn)[1].lower()
+            if ext in SOURCE_EXTS or fn in MANIFEST_ECOSYSTEM or fn == ".env" or fn.startswith(".env."):
+                try:
+                    if os.path.getsize(full) > MAX_SOURCE_FILE_BYTES:
+                        continue
+                except OSError:
+                    continue
+                yield full
+
+
+def _read_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            return fh.read()
+    except Exception:
+        return None
+
+
+def _rel(root, path):
+    try:
+        return os.path.relpath(path, root)
+    except Exception:
+        return path
+
+
+def scan_source_secrets(root):
+    hits = []
+    for path in _iter_source_files(root):
+        text = _read_text(path)
+        if not text:
+            continue
+        for label, rx in SOURCE_SECRET_PATTERNS:
+            for m in rx.finditer(text):
+                lineno = text.count("\n", 0, m.start()) + 1
+                hits.append((label, _rel(root, path), lineno, _short(m.group(0), 80)))
+    return hits
+
+
+def scan_source_sast(root):
+    hits = []
+    for path in _iter_source_files(root):
+        ext = os.path.splitext(path)[1].lower()
+        rules = None
+        for exts, rl in SAST_RULES.items():
+            if ext in exts:
+                rules = rl
+                break
+        if not rules:
+            continue
+        text = _read_text(path)
+        if not text:
+            continue
+        for name, severity, cwe, rx in rules:
+            for m in rx.finditer(text):
+                lineno = text.count("\n", 0, m.start()) + 1
+                hits.append((name, severity, cwe, _rel(root, path), lineno, _short(m.group(0), 80)))
+    return hits
+
+
+def scan_source_routes(root):
+    hits, seen = [], set()
+    for path in _iter_source_files(root):
+        text = _read_text(path)
+        if not text:
+            continue
+        for m in ROUTE_HINT_RE.finditer(text):
+            route = m.group(1)
+            key = route.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            lineno = text.count("\n", 0, m.start()) + 1
+            hits.append((route, _rel(root, path), lineno))
+    return hits
+
+
+def collect_manifests(root):
+    """Le os manifestos de dependencia achados e devolve
+    {(ecosystem, name): version} pra consulta de SCA (OSV.dev)."""
+    deps = {}
+    for path in _iter_source_files(root):
+        fn = os.path.basename(path)
+        eco = MANIFEST_ECOSYSTEM.get(fn)
+        if not eco:
+            continue
+        text = _read_text(path)
+        if not text:
+            continue
+        try:
+            if fn == "package.json":
+                data = json.loads(text)
+                for section in ("dependencies", "devDependencies"):
+                    for name, ver in (data.get(section) or {}).items():
+                        v = re.sub(r"^[\^~>=<\s]+", "", ver)
+                        if re.match(r"^\d", v):
+                            deps[(eco, name)] = v
+            elif fn == "composer.json":
+                data = json.loads(text)
+                for section in ("require", "require-dev"):
+                    for name, ver in (data.get(section) or {}).items():
+                        if name == "php" or name.startswith("ext-"):
+                            continue
+                        v = re.sub(r"^[\^~>=<\s]+", "", ver)
+                        if re.match(r"^\d", v):
+                            deps[(eco, name)] = v
+            elif fn == "requirements.txt":
+                for ln in text.splitlines():
+                    ln = ln.split("#")[0].strip()
+                    m = re.match(r"^([A-Za-z0-9_.\-]+)\s*==\s*([0-9][0-9A-Za-z.\-]*)", ln)
+                    if m:
+                        deps[(eco, m.group(1))] = m.group(2)
+            elif fn == "go.mod":
+                for m in re.finditer(r"^\s*([a-zA-Z0-9\-\./_]+)\s+v([0-9][0-9A-Za-z.\-+]*)", text, re.M):
+                    deps[(eco, m.group(1))] = m.group(2)
+            elif fn == "pom.xml":
+                for m in re.finditer(
+                        r"<dependency>\s*<groupId>([^<]+)</groupId>\s*<artifactId>([^<]+)</artifactId>"
+                        r"\s*<version>([^<]+)</version>", text):
+                    name = "%s:%s" % (m.group(1), m.group(2))
+                    deps[(eco, name)] = m.group(3)
+        except Exception:
+            continue
+    return deps
+
+
+def osv_query(deps, timeout=10):
+    """Consulta o OSV.dev pra cada (ecosystem, name, version) -- so fala
+    com o osv.dev (banco publico de vulnerabilidades), nunca com o alvo
+    do bug bounty. Se a rede nao tiver esse host liberado, degrada pro
+    inventario simples (sem lookup) sem quebrar o resto do relatorio."""
+    if not deps:
+        return {}
+    items = list(deps.items())
+    results = {}
+    for i in range(0, len(items), 50):
+        batch = items[i:i + 50]
+        body = json.dumps({"queries": [
+            {"package": {"name": name, "ecosystem": eco}, "version": ver}
+            for (eco, name), ver in batch
+        ]}).encode()
+        try:
+            req = urllib.request.Request("https://api.osv.dev/v1/querybatch", data=body,
+                                         headers={"Content-Type": "application/json", "User-Agent": "geas"})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode())
+        except Exception as e:
+            print(dim("    [!] consulta ao OSV.dev falhou (%s) -- mostrando so o inventario de dependencias" % e))
+            return results
+        for key, r in zip(batch, data.get("results", [])):
+            vulns = r.get("vulns") or []
+            if vulns:
+                results[key[0]] = [(v.get("id"), v.get("summary") or "") for v in vulns]
+    return results
+
+
+def source_report(root, sca=True, sc=None, out=None):
+    print(bold(blue("[*] Analise estatica de codigo-fonte (passiva, nunca toca o alvo): %s" % root)))
+    if not os.path.isdir(root):
+        print(red("[!] Pasta nao encontrada: %s" % root))
+        return
+
+    def emit(tpl, name, severity, typ, matched_at, evidence, tags, ref):
+        if sc is not None:
+            _nf(sc, tpl, name, severity, typ, matched_at, evidence, tags, ref=ref)
+        else:
+            print("  [%s] [%s] %s" % (sev(severity), typ, matched_at))
+            print("        " + dim("evidencia: " + _short(str(evidence), 120)))
+
+    secrets = scan_source_secrets(root)
+    if secrets:
+        print(bold("\n  -- segredos/credenciais hardcoded (%d) --" % len(secrets)))
+        for label, relpath, lineno, snippet in secrets[:200]:
+            loc = "%s:%d" % (relpath, lineno)
+            emit("source-secret", "Segredo hardcoded no codigo: %s" % label, "high", "hardcoded-secret",
+                loc, "%s -- %s" % (label, snippet), ["source", "secrets"], ["CWE-798"])
+    else:
+        print(dim("    nenhum segredo hardcoded encontrado"))
+
+    sast = scan_source_sast(root)
+    if sast:
+        print(bold("\n  -- padroes de codigo inseguro (%d) --" % len(sast)))
+        for name, severity, cwe, relpath, lineno, snippet in sast[:200]:
+            loc = "%s:%d" % (relpath, lineno)
+            emit("source-sast", name, severity, "insecure-code", loc, snippet, ["source", "sast"], [cwe])
+    else:
+        print(dim("    nenhum padrao de codigo inseguro batido pelas regras atuais"))
+
+    routes = scan_source_routes(root)
+    if routes:
+        print(bold("\n  -- rotas/caminhos suspeitos citados no codigo (%d) --" % len(routes)))
+        for route, relpath, lineno in routes[:200]:
+            print("    %s  %s" % (bold(route), dim("(%s:%d)" % (relpath, lineno))))
+        print(dim("    confira na mao se algum desses esta acessivel de fora (dirbrute/--full)"))
+    else:
+        print(dim("    nenhuma rota/caminho suspeito citado no codigo"))
+
+    deps = collect_manifests(root)
+    if deps:
+        print(bold("\n  -- dependencias encontradas (%d) --" % len(deps)))
+        vulns = osv_query(deps) if sca else {}
+        for (eco, name), ver in sorted(deps.items()):
+            vs = vulns.get(name) or []
+            if vs:
+                ids = ", ".join(v[0] for v in vs[:4])
+                print("    %s %s @ %s  %s" % (bold(name), dim("(%s)" % eco), ver,
+                                              red(bold("VULNERAVEL: " + ids))))
+                for vid, summary in vs[:3]:
+                    emit("source-sca", "Dependencia vulneravel: %s %s (%s)" % (name, ver, vid),
+                        "high", "vulnerable-dependency", "%s@%s (%s)" % (name, ver, eco),
+                        "%s: %s" % (vid, _short(summary, 150)), ["source", "sca"], [vid])
+            else:
+                print("    %s %s @ %s" % (name, dim("(%s)" % eco), ver))
+        if not sca:
+            print(dim("    --source-no-sca: nao consultei o OSV.dev, so o inventario acima"))
+    else:
+        print(dim("    nenhum manifesto de dependencias (package.json/requirements.txt/"
+                  "composer.json/go.mod/pom.xml) encontrado"))
+
+    if out:
+        payload = {"secrets": [{"label": l, "file": r, "line": n, "snippet": s} for l, r, n, s in secrets],
+                  "sast": [{"name": nm, "severity": sv, "cwe": c, "file": r, "line": n, "snippet": s}
+                           for nm, sv, c, r, n, s in sast],
+                  "routes": [{"route": rt, "file": r, "line": n} for rt, r, n in routes],
+                  "dependencies": [{"ecosystem": eco, "name": nm, "version": v}
+                                   for (eco, nm), v in deps.items()]}
+        try:
+            with open(out, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, indent=2, ensure_ascii=False)
+            print(green("\n[+] Relatorio de codigo-fonte salvo em %s" % out))
+        except Exception as e:
+            print(red("[!] Erro salvando %s: %s" % (out, e)))
+    print()
+
+
+# ----------------------------------------------------------------------------
 # --openapi: le uma spec OpenAPI/Swagger (comum em APIs REST / ASP.NET Core)
 # e monta o inventario de endpoints por grupo (tag), junto com sinais de
 # risco: sem autenticacao (API2:2023) e parametros de caminho tipo {id}
@@ -3143,6 +3480,14 @@ def main():
     ap.add_argument("--openapi", metavar="URL_ou_ARQ",
                     help="le uma spec OpenAPI/Swagger (ex: http://alvo/swagger/v1/swagger.json) e monta "
                          "o inventario de endpoints por grupo, sinalizando sem-auth e candidatos a BOLA")
+    ap.add_argument("--source", metavar="PASTA",
+                    help="analise estatica de codigo-fonte local (100%% passiva, nunca faz requisicao "
+                         "ao alvo -- segura pra bug bounty): segredos hardcoded, padroes de codigo "
+                         "inseguro (SAST leve), rotas suspeitas citadas no codigo e versao de "
+                         "dependencias (SCA via OSV.dev). Funciona com ou sem alvo/--openapi")
+    ap.add_argument("--source-no-sca", action="store_true",
+                    help="com --source: nao consulta o OSV.dev (fica 100%% offline, so o inventario "
+                         "de dependencias, sem checar vulnerabilidade conhecida)")
     ap.add_argument("--brute-login", metavar="EMAIL[,EMAIL2,...]_ou_ARQ",
                     help="Broken Authentication (CWE-307): brute-force de senha. Aceita um email/"
                          "usuario, uma lista separada por virgula OU um arquivo (wordlist, um por "
@@ -3207,6 +3552,11 @@ def main():
 
     if args.top10:
         print_top10()
+        return
+
+    if args.source and not args.target:
+        banner()
+        source_report(args.source, sca=not args.source_no_sca, out=args.output)
         return
 
     if args.openapi and not args.target:
@@ -3291,6 +3641,9 @@ def main():
                         sc._add_inj(base, f["method"], i["name"], sample)
         else:
             sc.crawl()
+
+        if args.source:
+            source_report(args.source, sca=not args.source_no_sca, sc=sc)
 
         spec = None
         if args.openapi:

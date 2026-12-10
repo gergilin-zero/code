@@ -185,6 +185,25 @@ python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json --tes
   -H "Authorization: Bearer SEU_TOKEN_AQUI"
 ```
 
+## Análise estática de código-fonte (`--source`, passiva)
+
+Tudo que foi descrito até aqui é *ativo*: manda requisição pro alvo. Pra quando você tem o código-fonte à mão (repositório do programa de bug bounty, zip de CTF, código baixado) e quer achar vulnerabilidade **sem gerar nenhum tráfego a mais contra o alvo** — evitando WAF/rate-limit/bloqueio de IP —, use `--source`:
+
+```bash
+python3 geas.py --source ./caminho/do/codigo
+# ou combinado com o scan normal, somando os achados no mesmo relatorio:
+python3 geas.py http://alvo/ --source ./caminho/do/codigo --test
+```
+
+`--source` é **100% passivo**: só lê arquivos no disco. A única excessão é o SCA (abaixo), que fala com o **OSV.dev** (banco público de vulnerabilidades de dependências) — nunca com o alvo. Cobre quatro coisas:
+
+1. **Segredos/credenciais hardcoded** — chave de API (AWS, Google, Slack, Stripe, GitHub...), chave privada, JWT, senha/secret direto no código, connection string com usuário:senha embutido (`mysql://user:pass@host`, `mongodb://...`).
+2. **Padrões de código inseguro (SAST leve)** — por linguagem: `eval`/`exec` (Python, JS, PHP, Ruby), comando de SO sem sanitização (`os.system`, `subprocess(shell=True)`, `child_process.exec`, `Runtime.exec`, `exec.Command`, PHP `system`/`shell_exec`), deserialização insegura (`pickle.loads`, PHP `unserialize`, Java `ObjectInputStream`), SQL montada por concatenação/formatação de string em vez de parametrizada, `include`/`require` com caminho dinâmico em PHP (LFI/RFI), `extract()` de `$_GET`/`$_POST`, sink de XSS (`innerHTML`, `document.write`), CORS liberado pra `*`, `yaml.load` sem `Loader` seguro, modo debug ligado.
+3. **Rotas/caminhos suspeitos citados no código** — strings de rota tipo `/admin`, `/debug`, `/internal`, `/actuator`, `/.git`, `/.env`, `backup.sql`, `/swagger`, `/graphql`, etc., que podem não aparecer no crawler HTML mas estão no código — dá pra testar depois com dirbrute/`--full` se estão acessíveis de fora.
+4. **Versão de dependências (SCA)** — lê `package.json`, `requirements.txt`, `composer.json`, `go.mod`, `pom.xml` e cruza nome+versão com o **OSV.dev**, mostrando CVEs/IDs conhecidos pra aquela versão exata. Use `--source-no-sca` pra pular essa parte e ficar 100% offline (só o inventário de dependências, sem consultar nada).
+
+Ignora automaticamente `node_modules`, `vendor`, `.venv`, `dist`, `build`, `.git` e pastas de cache/build parecidas. Funciona com ou sem alvo/`--openapi` — sem alvo, roda isolado e sai; com alvo, os achados somam no mesmo relatório dos outros módulos (e no `-o`/`--html` se usados).
+
 ## OpenAPI / Swagger (APIs REST)
 
 Para APIs documentadas com Swagger/OpenAPI (comum em .NET, Spring, FastAPI etc.), o crawler de HTML não enxerga nada — não tem `<a href>` pra seguir. O `--openapi` resolve isso:
@@ -348,6 +367,7 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `--report ARQ.md` | gera rascunho de relatório de bug em Markdown para cada achado **CONFIRMADO** (use com `--test`): título, severidade, local, evidência, verificação, correção sugerida e referências |
 | `--top10` | mostra as 20 classes de risco de bug bounty (`assets/top10_2026.json`) e a cobertura real do geas (coberto / parcial / falta), e sai |
 | `--no-native` | não roda as checagens nativas (rodam por padrão, sem parâmetros) |
+| `--source PASTA` / `--source-no-sca` | análise estática de código-fonte local (100% passiva): segredos hardcoded, SAST leve, rotas suspeitas no código e SCA (versão de dependência x OSV.dev); `--source-no-sca` pula a consulta online |
 | `--openapi URL_ou_ARQ` | lê uma spec OpenAPI/Swagger e monta o inventário de endpoints por grupo; com alvo, também alimenta SQLi/IDOR/`--test` nos parâmetros de caminho da API |
 | `--brute-login EMAIL[,...]_ou_ARQ` / `--brute-passwords ARQ_ou_lista` | brute-force de login (CWE-307); ambos aceitam lista separada por vírgula ou arquivo-wordlist, pra usuário e senha |
 | `--enum-users ARQ_ou_lista` | enumeração de usuário/e-mail no login (CWE-204), sem precisar acertar senha |
