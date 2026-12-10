@@ -100,6 +100,22 @@ Quando `--test` confirma um BOLA, não basta provar que o id vizinho responde: o
 
 Aparece direto no resultado: `FLAG encontrada: HTB{...}` ou `dado sensivel exposto: email: x@y.com; cartao de credito: ...`. Se não achar nada na faixa testada, avisa pra tentar mais ids na mão — confirmar o bug e achar o dado mais sensível são coisas diferentes.
 
+## Broken Authentication: senha fraca e sem rate-limit (CWE-307)
+
+Diferente de BOLA (que é sobre ID), aqui o problema é o próprio login: senha fraca aceita e sem limite de tentativas. O geas acha o endpoint de sign-in sozinho pela spec `--openapi` e testa uma lista de senhas:
+
+```bash
+python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json \
+  --brute-login email_alvo@dominio.com
+```
+
+- `--brute-login EMAIL[,EMAIL2,...]` — aceita uma lista separada por vírgula ou um arquivo com um e-mail por linha.
+- `--brute-passwords ARQ` — wordlist de senhas (uma por linha). Sem isso, usa uma lista pequena embutida; numa Pwnbox, prefira o SecLists de verdade: `/opt/useful/seclists/Passwords/Common-Credentials/xato-net-10-million-passwords-10000.txt`.
+- `--brute-login-path TRECHO` — quando a API tem mais de um endpoint de login (ex: customers vs suppliers), filtra por um trecho do caminho.
+- `--brute-max N` — limite de tentativas (padrão 20000).
+
+Ao achar uma credencial válida, o geas **loga de verdade**, pega o JWT da resposta e busca os endpoints `current-user` da própria spec com esse token — mostrando o dado exposto (e rodando a mesma detecção de flag/PII do BOLA) sem você precisar repetir o login na mão.
+
 ## Endpoints que exigem autenticacao (401/403)
 
 Quando a API exige token (Bearer JWT, cookie de sessao) em quase tudo, testar sem credencial faz todo endpoint responder a mesma pagina de erro -- e isso gerava ruido (candidatos de IDOR e SQLi falsos). O geas agora detecta a resposta 401/403 na base e:
