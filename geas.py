@@ -22,6 +22,7 @@ Roda em Linux e Windows, Python 3.7+, sem dependencias externas (so stdlib).
 
 import argparse
 import base64
+import datetime
 import concurrent.futures
 import hashlib
 import hmac
@@ -2353,6 +2354,122 @@ def native_checks(sc):
             print(dim("    [.] %s falhou: %s" % (fn.__name__, e)))
 
 
+# ----------------------------------------------------------------------------
+# --intel: vulnerabilidades web exploradas AGORA (catalogo KEV da CISA) cruzadas
+# com o alvo. Busca na maquina do usuario; ou use --intel-file com um JSON local.
+# ----------------------------------------------------------------------------
+
+KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+WEB_KEYS = ["wordpress", "joomla", "drupal", "magento", "apache", "nginx", "php", "spring",
+            "tomcat", "weblogic", "coldfusion", "citrix", "netscaler", "langflow", "grafana",
+            "jenkins", "gitlab", "confluence", "jira", "sharepoint", "exchange", "fortinet",
+            "ivanti", "next.js", "laravel", "struts", "webmin", "roundcube", "zimbra", "moveit",
+            "atlassian", "web", "http", "plugin", "cms", "api", "node", "django", "flask"]
+# classe que o geas ja cobre -> template local
+INTEL_COVER = {
+    "apache": "cve/apache-2449/2450 (path traversal)",
+    "spring": "cve/spring-actuator-env",
+    "phpunit": "cve/phpunit-eval-stdin-rce",
+}
+# sinais no alvo -> palavra-chave que pode aparecer no KEV
+TECH_HINTS = {
+    "wordpress": ["wp-content", "wp-includes"],
+    "joomla": ["/media/jui/", "joomla"],
+    "drupal": ["drupal-settings-json", "x-drupal", "drupal.js"],
+    "apache": ["apache"],
+    "nginx": ["nginx"],
+    "php": ["x-powered-by: php", "php/"],
+    "spring": ["whitelabel error page", "spring"],
+    "tomcat": ["apache-coyote", "tomcat"],
+    "weblogic": ["weblogic"],
+    "coldfusion": ["coldfusion"],
+    "jenkins": ["x-jenkins"],
+    "grafana": ["grafana"],
+}
+
+
+def load_kev(source):
+    if source and not os.path.isfile(source):
+        print(red("[!] --intel-file nao encontrado: %s" % source))
+        return None
+    try:
+        if source:
+            with open(source, encoding="utf-8") as fh:
+                data = json.load(fh)
+        else:
+            req = urllib.request.Request(source or KEV_URL, headers={"User-Agent": "geas"})
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+    except (OSError, ValueError) as e:
+        print(red("[!] Nao li o catalogo KEV: %s" % e))
+        print(dim("    precisa de acesso a cisa.gov, ou passe um JSON local com --intel-file"))
+        return None
+    return data.get("vulnerabilities", [])
+
+
+def _kev_text(v):
+    return " ".join(str(v.get(k, "")) for k in
+                    ("vendorProject", "product", "vulnerabilityName", "shortDescription")).lower()
+
+
+def _kev_cover(v):
+    txt = _kev_text(v)
+    for key, tpl in INTEL_COVER.items():
+        if key in txt:
+            return "coberto: " + tpl
+    return "sem template ainda"
+
+
+def detect_tech(resp):
+    hay = (resp.text + " " + " ".join("%s: %s" % kv for kv in resp.headers.items())).lower()
+    return [name for name, hints in TECH_HINTS.items() if any(h in hay for h in hints)]
+
+
+def intel_report(entries, days, probe=None, out=None):
+    cutoff = datetime.date.today() - datetime.timedelta(days=days)
+    recent = []
+    for v in entries:
+        try:
+            if datetime.date.fromisoformat(v.get("dateAdded", "")) >= cutoff:
+                recent.append(v)
+        except ValueError:
+            continue
+    recent.sort(key=lambda v: v.get("dateAdded", ""), reverse=True)
+    web = [v for v in recent if any(k in _kev_text(v) for k in WEB_KEYS)]
+
+    print(bold(cyan("[*] KEV: %d explorados nos ultimos %d dias, %d com cara de web"
+                    % (len(recent), days, len(web)))))
+    for v in web[:60]:
+        print("  %s  %s  %s" % (dim(v.get("dateAdded", "")), bold(v.get("cveID", "?")),
+                              "%s %s - %s" % (v.get("vendorProject", ""), v.get("product", ""),
+                                             v.get("vulnerabilityName", ""))))
+        print("      " + dim(_kev_cover(v)))
+
+    matches = []
+    if probe is not None:
+        tech = detect_tech(probe)
+        print(bold("\n[*] Tecnologias detectadas no alvo: %s" % (", ".join(tech) or "nenhuma")))
+        for name in tech:
+            for v in recent:
+                if name in _kev_text(v):
+                    matches.append({"tecnologia": name, "cve": v.get("cveID"),
+                                    "acao": v.get("requiredAction", ""),
+                                    "prazo": v.get("dueDate", "")})
+                    print(red("  ALERTA: %s bate com %s (%s, prazo %s)"
+                              % (name, v.get("cveID"), v.get("vulnerabilityName", ""),
+                                 v.get("dueDate", "-"))))
+                    print("      " + dim("acao: " + _short(v.get("requiredAction", ""), 110)))
+        if not matches and tech:
+            print(dim("  nenhuma tecnologia detectada tem CVE recente no KEV"))
+
+    if out:
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump({"dias": days, "recentes": len(recent), "web": web[:200],
+                       "alvo_matches": matches}, fh, ensure_ascii=False, indent=2)
+        print(green("[+] intel salvo em %s" % out))
+    print()
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="geas - scanner web por templates (CTF / pentest autorizado)",
@@ -2391,6 +2508,12 @@ def main():
     ap.add_argument("--top10", action="store_true",
                     help="mostra as 20 classes de risco de bug bounty e a cobertura real do geas, e sai")
     ap.add_argument("--no-anim", action="store_true", help="nao toca a animacao do emblema")
+    ap.add_argument("--intel", action="store_true",
+                    help="lista CVEs web exploradas agora (catalogo KEV da CISA) e cruza com o alvo")
+    ap.add_argument("--intel-file", metavar="JSON",
+                    help="usa um catalogo KEV local em vez de baixar (para uso offline)")
+    ap.add_argument("--intel-days", type=int, default=365,
+                    help="janela do --intel em dias (padrao 365)")
     ap.add_argument("--no-native", action="store_true",
                     help="nao roda as checagens nativas (CSRF, JWT, auth, IDOR de caminho, etc.)")
     ap.add_argument("--test", action="store_true",
@@ -2412,6 +2535,13 @@ def main():
 
     if args.top10:
         print_top10()
+        return
+
+    if args.intel and not args.target:
+        entries = load_kev(args.intel_file)
+        if entries is not None:
+            banner()
+            intel_report(entries, args.intel_days, out=args.output)
         return
 
     if args.list_templates:
@@ -2452,6 +2582,10 @@ def main():
         print(dim("    cheque host/porta, use --insecure p/ TLS self-signed, ou --proxy."))
         sys.exit(1)
     print(green("[+] Alvo respondeu: HTTP %s (%d bytes)\n" % (probe.status, probe.length)))
+    if args.intel:
+        entries = load_kev(args.intel_file)
+        if entries is not None:
+            intel_report(entries, args.intel_days, probe=probe)
 
     sev_filter = [s.strip().lower() for s in args.severity.split(",")] if args.severity else None
     tag_filter = [s.strip().lower() for s in args.tags.split(",")] if args.tags else None
