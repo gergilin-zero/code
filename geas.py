@@ -525,6 +525,9 @@ SECRET_PATTERNS = [
     ("Generic api_key", re.compile(r"(?i)(?:api[_-]?key|apikey|secret|passwd|password|token)['\"]?\s*[:=]\s*['\"][0-9A-Za-z\-_]{12,}['\"]")),
 ]
 
+# flag de CTF (HTB{...}, FLAG{...}, flag{...}): token curto + chaves com conteudo
+FLAG_RE = re.compile(r"\b[A-Za-z]{2,10}\{[A-Za-z0-9_\-!@#$%^&*.:;,/\\]{6,120}\}")
+
 # nomes comuns de parametro GET p/ descoberta (param mining, estilo Arjun)
 PARAM_WORDLIST = [
     "id", "page", "p", "file", "path", "dir", "folder", "doc", "document", "item",
@@ -1397,7 +1400,7 @@ class Scanner:
         head = "%s/%s" % (f.get("cve") or f["type"], f.get("param") or "-")
         print("  [%s] %s  %s" % (col(status), bold(head), dim(f["matched_at"])))
         if detail:
-            for line in str(detail).splitlines()[:6]:
+            for line in str(detail).splitlines()[:12]:
                 print("        " + line)
 
     def _v_manual(self, f):
@@ -1580,18 +1583,35 @@ class Scanner:
             return "NAO CONFIRMADO", "sem acesso ao id original (HTTP %s); confira o token" % (
                 base.status if base else "?")
         variants = []
+        flags = list(FLAG_RE.findall(base.text))
         for delta in (-1, 1, 2, 3, 5, 10, 19):
             nid = str(int(orig) + delta)
             if nid == orig or int(nid) < 0:
                 continue
             r = self._send_inj(ip, nid)
-            if r and not r.error and r.status == 200 and r.length:
-                diff = r.text != base.text
-                variants.append("%s:HTTP200 %dB %s" % (nid, r.length, "(conteudo diferente)" if diff else "(igual)"))
-        if any("diferente" in v for v in variants):
-            return "CONFIRMADO", "ids vizinhos retornam objetos distintos (provavel IDOR):\n        " + "\n        ".join(variants)
+            if r and not r.error and r.text:
+                flags += FLAG_RE.findall(r.text)
+                if r.status == 200 and r.length:
+                    diff = r.text != base.text
+                    variants.append("%s:HTTP200 %dB %s" % (nid, r.length, "(conteudo diferente)" if diff else "(igual)"))
+        confirmado = any("diferente" in v for v in variants)
+        if confirmado:
+            # vulnerabilidade confirmada: vale varrer uma faixa maior so procurando flag
+            # (a amostra de vizinhos acima e so pra provar a falha, nao pra achar o dado certo)
+            tried = {str(int(orig) + d) for d in (-1, 1, 2, 3, 5, 10, 19)} | {orig}
+            for nid in [str(n) for n in range(1, 31) if str(n) not in tried]:
+                r = self._send_inj(ip, nid)
+                if r and not r.error and r.text:
+                    flags += FLAG_RE.findall(r.text)
+        flags = sorted(set(flags))
+        flag_note = ("\n        " + green(bold("FLAG encontrada: " + ", ".join(flags)))) if flags else ""
+        if confirmado:
+            return "CONFIRMADO", ("ids vizinhos retornam objetos distintos (provavel IDOR):\n        "
+                                  + "\n        ".join(variants) + flag_note
+                                  + ("" if flags else dim("\n        (varredura 1-30 nao achou flag; "
+                                                          "tente mais ids na mao)")))
         if variants:
-            return "PROVAVEL", "ids vizinhos acessiveis:\n        " + "\n        ".join(variants)
+            return "PROVAVEL", "ids vizinhos acessiveis:\n        " + "\n        ".join(variants) + flag_note
         return "NAO CONFIRMADO", "ids vizinhos nao retornaram objeto"
 
     def _ip_for(self, f):

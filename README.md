@@ -91,6 +91,10 @@ python3 geas.py http://alvo/ -T ./meus-templates \
 python3 geas.py x --list-templates
 ```
 
+## Deteccao de flag em BOLA confirmado
+
+Quando `--test` confirma um BOLA (objetos diferentes por id vizinho), o geas varre uma faixa maior de ids (1 a 30) **so procurando por uma flag** (padrão `ALGO{conteudo}`, como `HTB{...}`) e mostra ela direto no resultado: `FLAG encontrada: HTB{...}`. Se não achar, avisa pra tentar mais ids na mão — confirmar a falha e achar o dado certo são coisas diferentes; a amostra usada pra confirmar é pequena de propósito.
+
 ## Endpoints que exigem autenticacao (401/403)
 
 Quando a API exige token (Bearer JWT, cookie de sessao) em quase tudo, testar sem credencial faz todo endpoint responder a mesma pagina de erro -- e isso gerava ruido (candidatos de IDOR e SQLi falsos). O geas agora detecta a resposta 401/403 na base e:
