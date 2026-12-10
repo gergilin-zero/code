@@ -624,6 +624,7 @@ class Scanner:
         self._dom_seen = set()
         self.sqli_results = []
         self._auth_gated = set() # bases que responderam 401/403 (sem token) -- evita ruido
+        self._inj_url_map = {}   # matched_at exato -> inj_point real (p/ --test achar o ponto certo)
         self.page_bodies = {}    # url -> html (checagens nativas: segredos, XSS armazenado)
         self.jwts = {}           # token -> (url, nome do cookie ou None)
         self.ext_hosts = set()   # subdominios do mesmo dominio citados nas paginas
@@ -822,14 +823,19 @@ class Scanner:
 
     def _inj_url(self, ip, payload):
         """URL real pra exibir/usar no sqlmap: path-param substitui o token,
-        query-param monta a querystring (sem mandar a requisicao)."""
+        query-param monta a querystring (sem mandar a requisicao). Tambem
+        lembra qual inj_point gerou essa URL, pra --test achar o ponto
+        certo depois (senao ele perde a referencia pros path-params)."""
         if ip.get("in_path"):
-            return ip["base"].replace("GEASPID", urllib.parse.quote(str(payload), safe=""))
-        if ip["method"] != "GET":
-            return ip["base"]
-        params = dict(ip["params"])
-        params[ip["param"]] = payload
-        return ip["base"] + ("&" if "?" in ip["base"] else "?") + urllib.parse.urlencode(params)
+            at = ip["base"].replace("GEASPID", urllib.parse.quote(str(payload), safe=""))
+        elif ip["method"] != "GET":
+            at = ip["base"]
+        else:
+            params = dict(ip["params"])
+            params[ip["param"]] = payload
+            at = ip["base"] + ("&" if "?" in ip["base"] else "?") + urllib.parse.urlencode(params)
+        self._inj_url_map[at] = ip
+        return at
 
     def _send_inj(self, ip, payload):
         if ip.get("in_path"):
@@ -1563,16 +1569,24 @@ class Scanner:
 
     def _v_idor(self, f):
         ip = self._ip_for(f)
-        orig = str(ip["params"].get(ip["param"], ""))
+        if ip.get("in_path"):
+            orig = "1"  # valor base usado ao montar o candidato (seed_openapi_inj_points)
+        else:
+            orig = str(ip["params"].get(ip["param"], ""))
         if not orig.isdigit():
             return "MANUAL", "id nao-numerico (UUID?): troque por de outro usuario/sessao e compare"
         base = self._send_inj(ip, orig)
+        if base is None or base.error or base.status in (401, 403):
+            return "NAO CONFIRMADO", "sem acesso ao id original (HTTP %s); confira o token" % (
+                base.status if base else "?")
         variants = []
-        for delta in (-1, 1, 2):
+        for delta in (-1, 1, 2, 3, 5, 10, 19):
             nid = str(int(orig) + delta)
+            if nid == orig or int(nid) < 0:
+                continue
             r = self._send_inj(ip, nid)
             if r and not r.error and r.status == 200 and r.length:
-                diff = (base is None or base.error or r.text != base.text)
+                diff = r.text != base.text
                 variants.append("%s:HTTP200 %dB %s" % (nid, r.length, "(conteudo diferente)" if diff else "(igual)"))
         if any("diferente" in v for v in variants):
             return "CONFIRMADO", "ids vizinhos retornam objetos distintos (provavel IDOR):\n        " + "\n        ".join(variants)
@@ -1581,6 +1595,9 @@ class Scanner:
         return "NAO CONFIRMADO", "ids vizinhos nao retornaram objeto"
 
     def _ip_for(self, f):
+        mapped = self._inj_url_map.get(f["matched_at"])
+        if mapped is not None:
+            return mapped
         base = f["matched_at"].split("?")[0]
         for ip in self.inj_points:
             if ip["base"] == base and ip.get("param") == f.get("param") and ip["method"] == f.get("method", "GET"):
