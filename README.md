@@ -91,6 +91,36 @@ python3 geas.py http://alvo/ -T ./meus-templates \
 python3 geas.py x --list-templates
 ```
 
+## SQLi: análise profunda + comando do sqlmap
+
+Quando há um ponto de injeção com suspeita de SQLi (ou com `--sqli`, em **todos** os pontos), o geas:
+
+1. escolhe um **valor original** que realmente retorne linhas (a URL pode trazer `test`, que não casa com nada);
+2. confirma as técnicas: **erro** (E), **booleano** (B), **UNION** (U) e **tempo** (T, só se as outras falharem);
+3. descobre o **DBMS** pela mensagem de erro e o **número de colunas** (ORDER BY);
+4. acha a **coluna que aparece na resposta** e extrai a **versão do banco** via UNION;
+5. monta o **comando completo do sqlmap** já com `-p`, `--dbms`, `--technique` só com as técnicas confirmadas, `--cookie` da sessão e `--tamper` se detectar WAF.
+
+```text
+id  (GET, contexto numeric)
+   tecnicas erro, booleano, UNION
+   dbms     sqlite   colunas 2   waf nao
+   versao   3.53.1  (via UNION, sqlite)
+   sqlmap (recon):
+     sqlmap -u "http://alvo/index.php?id=1" -p id --dbms=sqlite --technique=BEU --level=3 --risk=2 --batch --random-agent --banner --tables
+```
+
+Esse comando foi validado de verdade: rodado contra o laboratório, o sqlmap confirmou booleano, error-based e UNION e extraiu o banner `3.53.1`.
+
+```bash
+# analisa SQLi em todos os pontos de injecao e gera relatorio com botao "copiar"
+python3 geas.py http://alvo/ --sqli --test --html relatorio.html -o relatorio.json
+```
+
+- `--html relatorio.html` gera um **relatório HTML** (abre no navegador) com achados, a análise de SQLi e os comandos do sqlmap com botão de copiar.
+- `-o relatorio.json` guarda tudo em JSON, incluindo a chave `sqli` com as técnicas, DBMS, colunas e comandos.
+- Para testar localmente: `python3 tests/lab_sqli.py` sobe um laboratório com SQL real na porta 8103.
+
 ## Como ler a saída
 
 Cada achado sai estilo nuclei — severidade, tipo/CVE, **onde** e a **evidência** (a parte que casou):
@@ -182,6 +212,8 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `--tags` | só templates com estas tags (csv) |
 | `--severity` | só estas severidades (csv) |
 | `--test` | passe ativo que confirma/explora cada achado (CONFIRMADO/PROVÁVEL/NÃO CONFIRMADO/MANUAL) |
+| `--sqli` | analisa SQLi em todos os pontos de injeção (não só os flagados) e monta o comando do sqlmap |
+| `--html ARQ` | gera relatório HTML com achados, SQLi e comandos (botão copiar) |
 | `--xss-only` | só spider + módulo XSS |
 | `--list-templates` | lista os templates e sai |
 | `--no-dirs` / `--no-xss` / `--no-templates` / `--no-params` / `--no-crawl` | desliga etapas |
