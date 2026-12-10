@@ -805,10 +805,7 @@ class Scanner:
                 ok, ev = eval_matchers(t.matchers, t.matchers_condition, r,
                                        payload=payload, baseline_elapsed=baseline)
                 if ok:
-                    sep = "&" if "?" in ip["base"] else "?"
-                    at = ip["base"]
-                    if ip["method"] == "GET":
-                        at = ip["base"] + sep + ip["param"] + "=" + urllib.parse.quote(payload)
+                    at = self._inj_url(ip, payload)
                     out.append({"template": t.id, "name": t.name, "severity": t.severity,
                                 "type": t.vuln_type, "cve": t.cve, "reference": t.reference,
                                 "matched_at": at, "param": ip["param"], "method": ip["method"],
@@ -822,7 +819,21 @@ class Scanner:
                     self.add_finding(**f)
                     self._print_hit(f)
 
+    def _inj_url(self, ip, payload):
+        """URL real pra exibir/usar no sqlmap: path-param substitui o token,
+        query-param monta a querystring (sem mandar a requisicao)."""
+        if ip.get("in_path"):
+            return ip["base"].replace("GEASPID", urllib.parse.quote(str(payload), safe=""))
+        if ip["method"] != "GET":
+            return ip["base"]
+        params = dict(ip["params"])
+        params[ip["param"]] = payload
+        return ip["base"] + ("&" if "?" in ip["base"] else "?") + urllib.parse.urlencode(params)
+
     def _send_inj(self, ip, payload):
+        if ip.get("in_path"):
+            url = ip["base"].replace("GEASPID", urllib.parse.quote(str(payload), safe=""))
+            return self.http.request(url, method=ip["method"])
         params = dict(ip["params"])
         params[ip["param"]] = payload
         if ip["method"] == "GET":
@@ -852,7 +863,7 @@ class Scanner:
     def run_xss(self):
         if not self.do_xss:
             return
-        gets = [ip for ip in self.inj_points if ip["method"] == "GET"]
+        gets = [ip for ip in self.inj_points if ip["method"] == "GET" and not ip.get("in_path")]
         if not gets:
             return
         print(bold(blue("[*] Modulo XSS: analisando contexto de reflexao em %d parametros GET" % len(gets))))
@@ -943,9 +954,7 @@ class Scanner:
                 if k in seen:
                     continue
                 seen.add(k)
-                at = ip["base"]
-                if ip["method"] == "GET":
-                    at = ip["base"] + ("&" if "?" in ip["base"] else "?") + ip["param"] + "=" + urllib.parse.quote(val or "1")
+                at = self._inj_url(ip, val or "1")
                 self.add_finding(
                     template="idor-candidate", name="Possivel IDOR (referencia direta a objeto)",
                     severity="info", type="idor", cve=None, reference=[],
@@ -1253,14 +1262,18 @@ class Scanner:
         return res
 
     def _sqlmap_cmds(self, ip, res):
-        params = dict(ip["params"])
-        params[ip["param"]] = res["orig"]
         parts = ["sqlmap"]
-        if ip["method"] == "GET":
-            parts += ["-u", '"%s?%s"' % (ip["base"], urllib.parse.urlencode(params))]
+        if ip.get("in_path"):
+            marked = ip["base"].replace("GEASPID", "*")
+            parts += ["-u", '"%s"' % marked]
         else:
-            parts += ["-u", '"%s"' % ip["base"], '--data="%s"' % urllib.parse.urlencode(params)]
-        parts += ["-p", ip["param"]]
+            params = dict(ip["params"])
+            params[ip["param"]] = res["orig"]
+            if ip["method"] == "GET":
+                parts += ["-u", '"%s?%s"' % (ip["base"], urllib.parse.urlencode(params))]
+            else:
+                parts += ["-u", '"%s"' % ip["base"], '--data="%s"' % urllib.parse.urlencode(params)]
+            parts += ["-p", ip["param"]]
         if res["dbms"]:
             parts.append("--dbms=%s" % res["dbms"])
         tech = "".join(t for t in "BEUTSQ" if t in res["techniques"]) or "BEUSTQ"
@@ -2236,6 +2249,8 @@ def chk_login(sc):
 
 def chk_nosqli(sc):
     for ip in sc.inj_points[:40]:
+        if ip.get("in_path"):
+            continue
         base = sc._send_inj(ip, "geasnx")
         params = dict(ip["params"])
         params.pop(ip["param"], None)
@@ -2503,6 +2518,114 @@ def intel_report(entries, days, templates=None, probe=None, sc=None, out=None, s
     print()
 
 
+# ----------------------------------------------------------------------------
+# --openapi: le uma spec OpenAPI/Swagger (comum em APIs REST / ASP.NET Core)
+# e monta o inventario de endpoints por grupo (tag), junto com sinais de
+# risco: sem autenticacao (API2:2023) e parametros de caminho tipo {id}
+# (candidatos a BOLA / API1:2023). Cobre o cenario "API Top 10" que o
+# crawler de HTML nao alcança (API nao tem links pra seguir).
+# ----------------------------------------------------------------------------
+
+def load_openapi(source):
+    try:
+        if os.path.isfile(source):
+            with open(source, encoding="utf-8") as fh:
+                return json.load(fh)
+        req = urllib.request.Request(source, headers={"User-Agent": "geas", "Accept": "application/json"})
+        ctx = ssl._create_unverified_context() if source.startswith("https") else None
+        with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
+            return json.loads(resp.read().decode("utf-8", "replace"))
+    except (OSError, ValueError) as e:
+        print(red("[!] Nao li a spec OpenAPI: %s" % e))
+        print(dim("    de um caminho local ou URL completa (ex: http://alvo/swagger/v1/swagger.json)"))
+        return None
+
+
+def openapi_endpoints(spec):
+    """Retorna lista de {path, method, tags, summary, no_auth, path_params}."""
+    global_sec = spec.get("security")
+    out = []
+    for path, methods in (spec.get("paths") or {}).items():
+        for method, op in methods.items():
+            if method.lower() not in ("get", "post", "put", "patch", "delete"):
+                continue
+            sec = op.get("security", global_sec)
+            no_auth = not sec  # [] ou None = sem autenticacao exigida
+            params = [pr.get("name") for pr in op.get("parameters", []) if pr.get("in") == "path"]
+            out.append({"path": path, "method": method.upper(),
+                        "tags": op.get("tags") or ["(sem grupo)"],
+                        "summary": op.get("summary", ""),
+                        "no_auth": no_auth, "path_params": params})
+    return out
+
+
+def openapi_report(spec, base_url=None, out=None):
+    eps = openapi_endpoints(spec)
+    by_tag = defaultdict(list)
+    for e in eps:
+        for t in e["tags"]:
+            by_tag[t].append(e)
+    title = (spec.get("info") or {}).get("title", "API")
+    print(bold(cyan("[*] OpenAPI: %s - %d endpoints em %d grupos" % (title, len(eps), len(by_tag)))))
+    for tag in sorted(by_tag):
+        group = by_tag[tag]
+        print("\n  " + bold(tag) + dim("  (%d endpoint%s)" % (len(group), "s" if len(group) != 1 else "")))
+        for e in sorted(group, key=lambda x: (x["path"], x["method"])):
+            flags = []
+            if e["no_auth"]:
+                flags.append(red("SEM AUTH"))
+            if e["path_params"]:
+                flags.append(yellow("BOLA? (%s)" % ",".join(e["path_params"])))
+            tail = ("  " + " ".join(flags)) if flags else ""
+            print("    %s %s%s" % (bold(e["method"].ljust(6)), e["path"], tail))
+            if e["summary"]:
+                print("      " + dim(e["summary"]))
+
+    no_auth = [e for e in eps if e["no_auth"]]
+    bola = [e for e in eps if e["path_params"]]
+    print()
+    print(bold("resumo:"))
+    print("  %d endpoint(s) sem autenticacao exigida (API2:2023 Broken Authentication)"
+          % len(no_auth))
+    print("  %d endpoint(s) com parametro de caminho - teste BOLA/IDOR com usuarios diferentes "
+          "(API1:2023)" % len(bola))
+    print(dim("  dica: pegue o token de cada usuario/role e repita a mesma chamada trocando o id;"))
+    print(dim("  se um usuario sem permissao ve o dado de outro, e BOLA/IDOR (CWE-639)."))
+    if out:
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump({"titulo": title, "endpoints": eps,
+                       "sem_auth": no_auth, "candidatos_bola": bola}, fh,
+                      ensure_ascii=False, indent=2)
+        print(green("\n[+] inventario salvo em %s" % out))
+    return eps
+
+
+def seed_openapi_inj_points(sc, eps):
+    """Alimenta inj_points do scanner com os parametros de CAMINHO da API
+    (ex: /customers/{id}), usando um token (GEASPID) que _send_inj substitui
+    na URL de verdade -- pra rodar SQLi/IDOR/--test nelas mesmo sem crawl de
+    HTML (API REST nao tem links <a> pra seguir)."""
+    n = 0
+    for e in eps:
+        for pname in e["path_params"]:
+            tpl_path = re.sub(r"\{%s\}" % re.escape(pname), "GEASPID", e["path"], count=1)
+            # so substitui o 1o {id}; outros path params da mesma rota ficam com valor fixo "1"
+            for other in e["path_params"]:
+                if other != pname:
+                    tpl_path = tpl_path.replace("{%s}" % other, "1")
+            base = sc.origin + tpl_path
+            method = e["method"] if e["method"] in ("GET", "POST", "PUT", "PATCH", "DELETE") else "GET"
+            k = (base, method, pname)
+            if k in sc._inj_seen:
+                continue
+            sc._inj_seen.add(k)
+            sc.inj_points.append({"base": base, "method": method, "param": pname,
+                                  "params": {}, "in_path": True})
+            n += 1
+    if n:
+        print(dim("  [.] %d parametro(s) de caminho da API somados aos pontos de injecao" % n))
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="geas - scanner web por templates (CTF / pentest autorizado)",
@@ -2549,6 +2672,9 @@ def main():
                     help="janela do --intel em dias (padrao 365)")
     ap.add_argument("--intel-all", action="store_true",
                     help="com --intel e alvo, tambem lista o catalogo KEV inteiro (nao so o confirmado)")
+    ap.add_argument("--openapi", metavar="URL_ou_ARQ",
+                    help="le uma spec OpenAPI/Swagger (ex: http://alvo/swagger/v1/swagger.json) e monta "
+                         "o inventario de endpoints por grupo, sinalizando sem-auth e candidatos a BOLA")
     ap.add_argument("--no-native", action="store_true",
                     help="nao roda as checagens nativas (CSRF, JWT, auth, IDOR de caminho, etc.)")
     ap.add_argument("--test", action="store_true",
@@ -2570,6 +2696,13 @@ def main():
 
     if args.top10:
         print_top10()
+        return
+
+    if args.openapi and not args.target:
+        spec = load_openapi(args.openapi)
+        if spec is not None:
+            banner()
+            openapi_report(spec, out=args.output)
         return
 
     if args.intel and not args.target:
@@ -2648,6 +2781,12 @@ def main():
         else:
             sc.crawl()
 
+        if args.openapi:
+            spec = load_openapi(args.openapi)
+            if spec is not None:
+                eps = openapi_report(spec)
+                seed_openapi_inj_points(sc, eps)
+                print()
         sc.run_param_mining()
         if sc.do_templates:
             sc.run_http_templates()

@@ -91,6 +91,26 @@ python3 geas.py http://alvo/ -T ./meus-templates \
 python3 geas.py x --list-templates
 ```
 
+## OpenAPI / Swagger (APIs REST)
+
+Para APIs documentadas com Swagger/OpenAPI (comum em .NET, Spring, FastAPI etc.), o crawler de HTML não enxerga nada — não tem `<a href>` pra seguir. O `--openapi` resolve isso:
+
+```bash
+python3 geas.py --openapi http://alvo/swagger/v1/swagger.json
+```
+
+Sem alvo: só lê a spec e mostra o inventário, agrupado por tag (ex: Authentication, Customers, Roles...), sinalizando:
+- **SEM AUTH** — endpoint sem exigir autenticação (API2:2023 Broken Authentication).
+- **BOLA?** — endpoint com parâmetro de caminho (`/customers/{id}`), candidato a IDOR/BOLA (API1:2023).
+
+Com alvo, além do inventário, o geas alimenta esses parâmetros de caminho como pontos de injeção de verdade (substituição no path, não na query string) — então **SQLi, fuzz, IDOR e `--test` passam a rodar nos endpoints da API também**, mesmo sem nenhum link HTML:
+
+```bash
+python3 geas.py http://alvo/ --openapi http://alvo/swagger/v1/swagger.json --test --sqli
+```
+
+Isso cobre o cenário dos módulos de **OWASP API Top 10** (ex: HTB Academy), onde o scanner precisa descobrir e testar os endpoints da API documentada, não só a página HTML.
+
 ## Checagens nativas (sem parâmetros)
 
 Rodam sempre, sobre o que o spider coleta. Achados heurísticos saem como **PROVÁVEL**; o que o geas reproduz de fato sai como **CONFIRMADO**.
@@ -234,6 +254,7 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `--report ARQ.md` | gera rascunho de relatório de bug em Markdown para cada achado **CONFIRMADO** (use com `--test`): título, severidade, local, evidência, verificação, correção sugerida e referências |
 | `--top10` | mostra as 20 classes de risco de bug bounty (`assets/top10_2026.json`) e a cobertura real do geas (coberto / parcial / falta), e sai |
 | `--no-native` | não roda as checagens nativas (rodam por padrão, sem parâmetros) |
+| `--openapi URL_ou_ARQ` | lê uma spec OpenAPI/Swagger e monta o inventário de endpoints por grupo; com alvo, também alimenta SQLi/IDOR/`--test` nos parâmetros de caminho da API |
 | `--intel` | com alvo: roda o scan normal e, ao final, mostra **só as CVEs do catálogo KEV (CISA) que de fato bateram** no alvo — `VULNERAVEL (confirmado)` quando um template local da CVE exata disparou, `POSSIVEL` quando a tecnologia detectada bate com o produto da CVE mas o geas não tem teste pra confirmar. Sem alvo, lista o catálogo inteiro |
 | `--intel-all` | com `--intel` e alvo, também lista o catálogo KEV inteiro (não só o confirmado/possível) |
 | `--intel-file JSON` | usa um catálogo KEV local (para uso offline ou se o acesso à CISA estiver bloqueado) |
