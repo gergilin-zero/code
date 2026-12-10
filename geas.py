@@ -1792,6 +1792,146 @@ def parse_headers(items):
     return h
 
 
+# ----------------------------------------------------------------------------
+# Animacao do emblema (so no terminal; ANSI redraw no mesmo lugar)
+# ----------------------------------------------------------------------------
+
+LOGO_FRAMES_FILE = os.path.join(SCRIPT_DIR, "assets", "logo_frames.txt")
+# ordem: asas batendo 4x e depois piscar (frame 4 = fraco) e volta
+INTRO_SEQUENCE = [0, 1, 2, 3, 0, 1, 2, 3, 0, 4, 0]
+
+
+def load_logo_frames(path=LOGO_FRAMES_FILE):
+    frames, cur = [], None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if line.startswith("### "):
+                    cur = []
+                    frames.append(cur)
+                elif cur is not None:
+                    cur.append(line)
+    except OSError:
+        return []
+    return frames
+
+
+def play_intro(delay=0.09):
+    """Toca a animacao do emblema no proprio lugar. So se stdout for TTY."""
+    frames = load_logo_frames()
+    if not frames or not sys.stdout.isatty():
+        return
+    height = len(frames[0])
+    first = True
+    try:
+        for idx in INTRO_SEQUENCE:
+            if idx >= len(frames):
+                continue
+            if not first:
+                sys.stdout.write("\033[%dF" % height)  # volta ao inicio do quadro
+            first = False
+            for row in frames[idx]:
+                sys.stdout.write("\033[2K" + red(bold(row)) + "\n")
+            sys.stdout.flush()
+            time.sleep(delay)
+    except KeyboardInterrupt:
+        pass
+    sys.stdout.write("\n")
+
+
+# ----------------------------------------------------------------------------
+# Relatorio de bug (Markdown) para os achados confirmados com --test
+# ----------------------------------------------------------------------------
+
+REMEDIATION = {
+    "sqli": "Usar consultas parametrizadas (prepared statements) e nunca concatenar entrada do usuario no SQL.",
+    "lfi": "Validar o caminho contra uma lista de arquivos permitidos; normalizar e restringir ao diretorio base.",
+    "rce": "Nao executar comandos com entrada do usuario; usar APIs seguras e lista branca de valores.",
+    "ssti": "Nao renderizar entrada do usuario como template; passar os dados como variaveis do template.",
+    "redirect": "Validar o destino do redirecionamento contra uma lista de hosts permitidos.",
+    "cors": "Nao refletir Origin arbitrario; usar lista branca explicita e nao combinar com credentials.",
+    "ssrf": "Bloquear destinos internos e esquemas nao usados; validar o host com lista branca.",
+    "idor": "Checar autorizacao do objeto em toda requisicao (dono do recurso), nao so a autenticacao.",
+    "xss": "Codificar a saida conforme o contexto (HTML, atributo, JS) e usar Content-Security-Policy.",
+    "html-injection": "Codificar a saida HTML e nao usar innerHTML com dados do usuario.",
+    "xss-dom": "Trocar innerHTML/eval por textContent e validar as fontes (location, prompt) antes do uso.",
+    "exposure": "Remover o arquivo/endpoint do webroot e restringir o acesso no servidor.",
+    "secret-leak": "Remover segredos do codigo cliente e rotacionar as credenciais expostas.",
+}
+
+
+def write_bug_report(sc, path, target):
+    confirmed = [f for f in sc.findings
+                 if (f.get("verification") or {}).get("status") == "CONFIRMADO"]
+    lines = [
+        "# Relatorio de achados - geas",
+        "",
+        "- Alvo: `%s`" % target,
+        "- Gerado em: %s" % time.strftime("%Y-%m-%d %H:%M"),
+        "- Ferramenta: geas v%s" % VERSION,
+        "- Achados confirmados com `--test`: %d" % len(confirmed),
+        "",
+        "> Use apenas em alvos autorizados (CTF, laboratorio ou pentest com escopo).",
+        "",
+    ]
+    if not confirmed:
+        lines.append("Nenhum achado confirmado ativamente. Rode com `--test` para confirmar.")
+    for i, f in enumerate(confirmed, 1):
+        det = (f.get("verification") or {}).get("detail", "")
+        lines += [
+            "## %d. %s" % (i, f.get("name") or f.get("type", "achado")),
+            "",
+            "- Severidade: **%s**" % f.get("severity", "info"),
+            "- Tipo: `%s`" % f.get("type", "-"),
+            "- Local: `%s`" % f.get("matched_at", "-"),
+        ]
+        if f.get("param"):
+            lines.append("- Parametro: `%s`" % f["param"])
+        if f.get("cve"):
+            lines.append("- CVE: %s" % f["cve"])
+        if f.get("payload"):
+            lines.append("- Payload: `%s`" % f["payload"])
+        lines += ["", "**Evidencia:** %s" % (f.get("evidence") or "-"), ""]
+        if det:
+            det = " ".join(str(det).split())
+            lines += ["**Verificacao (`--test`):** %s" % det, ""]
+        lines += ["**Correcao sugerida:** %s" % REMEDIATION.get(
+            f.get("type"), "Revisar a entrada do usuario e as checagens de autorizacao."), ""]
+        refs = f.get("reference") or []
+        if refs:
+            lines += ["**Referencias:**"] + ["- %s" % r for r in refs] + [""]
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    return len(confirmed)
+
+
+# ----------------------------------------------------------------------------
+# --top10: cobertura do geas para as classes de risco de 2026
+# ----------------------------------------------------------------------------
+
+def print_top10():
+    path = os.path.join(SCRIPT_DIR, "assets", "top10_2026.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as e:
+        print(red("[!] Nao li %s: %s" % (path, e)))
+        return
+    banner()
+    print(bold("Top 10 de classes de risco (2026) x cobertura do geas"))
+    print(dim(data.get("geral", "")))
+    print()
+    col = {"coberto": green, "parcial": yellow, "falta": red}
+    for it in data["itens"]:
+        st = it.get("cobertura", "falta")
+        print("%2d. %s  %s" % (it["rank"], bold(it["classe"]), col.get(st, dim)("[%s]" % st)))
+        print("    " + dim("evidencia: ") + it.get("evidencia", ""))
+        print("    " + dim("geas: ") + it.get("modulo", ""))
+    print()
+    print(dim("Fontes: " + "; ".join(data.get("fontes", []))))
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="geas - scanner web por templates (CTF / pentest autorizado)",
@@ -1804,7 +1944,7 @@ def main():
   python geas.py http://alvo/ --tags cve,lfi --severity high,critical
   python geas.py http://alvo/ -T ./meus-templates -w /usr/share/seclists/.../common.txt
 """)
-    ap.add_argument("target", help="URL alvo")
+    ap.add_argument("target", nargs="?", help="URL alvo")
     ap.add_argument("-o", "--output", help="salva relatorio JSON")
     ap.add_argument("-w", "--wordlist", help="wordlist custom p/ brute (senao usa a embutida)")
     ap.add_argument("-T", "--templates", action="append", default=[],
@@ -1825,6 +1965,11 @@ def main():
     ap.add_argument("--sqli", action="store_true",
                     help="analisa SQLi em TODOS os pontos de injecao (nao so os flagados)")
     ap.add_argument("--html", metavar="ARQ", help="gera relatorio HTML (com comandos sqlmap)")
+    ap.add_argument("--report", metavar="ARQ.md",
+                    help="gera relatorio de bug em Markdown (achados confirmados com --test)")
+    ap.add_argument("--top10", action="store_true",
+                    help="mostra as 10 classes de risco de 2026 e a cobertura do geas, e sai")
+    ap.add_argument("--no-anim", action="store_true", help="nao toca a animacao do emblema")
     ap.add_argument("--test", action="store_true",
                     help="apos achar, CONFIRMA/explora cada vuln (roda id no RCE, le /etc/passwd no LFI, diff booleano no SQLi, troca id no IDOR, etc.)")
     ap.add_argument("--xss-only", action="store_true", help="so spider + modulo XSS")
@@ -1842,6 +1987,10 @@ def main():
     tpl_dirs = [os.path.join(SCRIPT_DIR, "templates")] + args.templates
     templates, terr = load_templates(tpl_dirs)
 
+    if args.top10:
+        print_top10()
+        return
+
     if args.list_templates:
         banner()
         print(bold("Templates carregados: %d" % len(templates)))
@@ -1851,9 +2000,14 @@ def main():
                 dim("(" + ",".join(t.tags) + ")") if t.tags else ""))
         return
 
+    if not args.target:
+        ap.error("informe a URL alvo (ou use --top10 / --list-templates)")
+
     if not re.match(r"^https?://", args.target):
         args.target = "http://" + args.target
 
+    if not args.no_anim:
+        play_intro()
     banner()
     print(dim("[.] %d templates carregados de: %s" % (len(templates), ", ".join(tpl_dirs))))
 
@@ -1919,6 +2073,9 @@ def main():
         if args.test:
             sc.verify()
         sc.report(json_path=args.output, html_path=args.html)
+        if args.report:
+            n = write_bug_report(sc, args.report, args.target)
+            print(green("[+] Relatorio de bug salvo em %s (%d confirmado(s))" % (args.report, n)))
     except KeyboardInterrupt:
         print(yellow("\n[!] Interrompido. Relatorio parcial..."))
         sc.report(json_path=args.output, html_path=args.html)

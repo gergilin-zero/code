@@ -1,0 +1,42 @@
+{
+  "geral": "Top 10 classes de risco em aplicacoes web (2026) a partir de relatorios publicos. As fontes medem coisas diferentes (pentest, scanner, KEV, bounty); a ordem e aproximada e nao e um ranking oficial.",
+  "fontes": [
+    "Edgescan 2026 (relatorio anual de vulnerabilidades; SQLi aparece como a mais comum entre as criticas)",
+    "Stingrai 2026 (analise de 768 achados em 40 pentests de web)",
+    "OWASP Top 10:2025 (broken access control em #1)",
+    "CISA KEV 2026 (cobertura de noticias: CMS e plugins, Drupal, Joomla, Magento, WebLogic, ColdFusion, Citrix)",
+    "Verizon DBIR 2026 (via DeepStrike: exploracao de vulnerabilidades como vetor inicial em 31%)"
+  ],
+  "itens": [
+    {"rank": 1, "classe": "Autenticacao e sessao (JWT, cookies, reset de senha)",
+     "evidencia": "Stingrai 2026: 28,1% dos achados de pentest em web",
+     "cobertura": "falta", "modulo": "so flags de cookie (HttpOnly). Falta JWT (alg=none, segredo fraco, kid) e fluxo de reset"},
+    {"rank": 2, "classe": "Controle de acesso quebrado / IDOR",
+     "evidencia": "OWASP Top 10:2025 (#1); Stingrai 2026: 9,9% dos achados",
+     "cobertura": "parcial", "modulo": "IDOR heuristico por nome de parametro; --test troca o id. Falta bypass de 403 e BOLA em API"},
+    {"rank": 3, "classe": "Misconfiguracao e exposicao de informacao",
+     "evidencia": "Stingrai 2026: misconfiguracao 14,2% e exposicao de informacao 12,5%",
+     "cobertura": "coberto", "modulo": "exposures (.git, .env, svn, phpinfo, actuator, graphql), headers, CORS, host header"},
+    {"rank": 4, "classe": "SQL injection",
+     "evidencia": "Edgescan 2026: SQLi e a vulnerabilidade web critica mais comum desde 2022",
+     "cobertura": "coberto", "modulo": "analise profunda (erro, booleano, UNION, versao) e comando sqlmap. Sem extracao de dados"},
+    {"rank": 5, "classe": "CVEs exploradas ativamente em CMS e plugins",
+     "evidencia": "CISA KEV 2026 (via noticias): Drupal core, Joomla, Magento, WebLogic, ColdFusion, Citrix",
+     "cobertura": "parcial", "modulo": "so 4 templates de CVE. A lista KEV ainda nao gera templates automaticamente"},
+    {"rank": 6, "classe": "XSS e HTML injection",
+     "evidencia": "Classe historicamente no topo dos relatorios de bug bounty; nao confirmei o numero de 2026",
+     "cobertura": "coberto", "modulo": "reflexao com contexto, DOM (prompt -> innerHTML), templates de payload e --test"},
+    {"rank": 7, "classe": "Injecao no servidor (comando, SSTI)",
+     "evidencia": "Sem numero de 2026 confirmado; classe recorrente em CVEs de KEV",
+     "cobertura": "coberto", "modulo": "injecao de comando com confirmacao por id/uname; SSTI"},
+    {"rank": 8, "classe": "SSRF",
+     "evidencia": "Sem numero de 2026 confirmado",
+     "cobertura": "parcial", "modulo": "file:// e metadata por resposta. Falta OOB (callback) para SSRF cego"},
+    {"rank": 9, "classe": "Upload de arquivo e desserializacao",
+     "evidencia": "Sem numero de 2026 confirmado",
+     "cobertura": "falta", "modulo": "nada ainda. Falta detectar formulario de upload e checar bypass de extensao"},
+    {"rank": 10, "classe": "Path traversal / LFI",
+     "evidencia": "OWASP Top 10: controle de acesso e traversal; presente em KEV de 2026 (via noticias)",
+     "cobertura": "coberto", "modulo": "lfi unix/windows, wrappers php://, confirmacao com /etc/passwd"}
+  ]
+}

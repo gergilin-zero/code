@@ -214,6 +214,9 @@ Em templates `fuzz`, use **`{{payload}}`** dentro de `words` para casar o própr
 | `--test` | passe ativo que confirma/explora cada achado (CONFIRMADO/PROVÁVEL/NÃO CONFIRMADO/MANUAL) |
 | `--sqli` | analisa SQLi em todos os pontos de injeção (não só os flagados) e monta o comando do sqlmap |
 | `--html ARQ` | gera relatório HTML com achados, SQLi e comandos (botão copiar) |
+| `--report ARQ.md` | gera rascunho de relatório de bug em Markdown para cada achado **CONFIRMADO** (use com `--test`): título, severidade, local, evidência, verificação, correção sugerida e referências |
+| `--top10` | mostra as 10 classes de risco de 2026 (`assets/top10_2026.json`) e a cobertura do geas para cada uma, e sai |
+| `--no-anim` | não toca a animação do emblema (asas batendo e piscando) na abertura; ela só roda em terminal (TTY) |
 | `--xss-only` | só spider + módulo XSS |
 | `--list-templates` | lista os templates e sai |
 | `--no-dirs` / `--no-xss` / `--no-templates` / `--no-params` / `--no-crawl` | desliga etapas |
